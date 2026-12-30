@@ -1,0 +1,4 @@
+module EffectCraftCore {
+    header "effectcraft_ios.h"
+    export *
+}

@@ -1,0 +1,18 @@
+# Rust build artifacts
+rust/target/
+**/target/
+
+# Xcode / iOS generated files
+ios/EffectCraft.xcodeproj/
+ios/Frameworks/EffectCraftCore.xcframework/
+ios/build/
+dist/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+
+# macOS / IDE
+.DS_Store
+xcuserdata/
+*.swp

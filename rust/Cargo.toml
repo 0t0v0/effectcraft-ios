@@ -1,0 +1,48 @@
+[package]
+name = "effectcraft-ios"
+version = "0.27.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+description = "iOS staticlib C-FFI bridge for the EffectCraft pure-Rust motion graphics and compositing engine (Apple Metal via wgpu)"
+publish = false
+
+[lib]
+name = "effectcraft_ios"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+effectcraft-engine = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-project = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-effects = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-render = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-gpu = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-media = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-export = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-expr = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-script = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205" }
+effectcraft-plugin = { git = "https://github.com/storytold/effectcraft", rev = "c2edff5987e95295b69b6b0d1051792c9dec4205", features = ["wasm"] }
+effectcraft-time = { package = "craft-time", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Match upstream storytold/effectcraft crates.io patches required by craft-pdf / vector crates.
+[patch.crates-io]
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f", version = "=0.7.2" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f", version = "=0.3.0" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "cdc0c31a0585ae0f2d9fe5b9409499134720c44f", version = "=0.5.0" }
