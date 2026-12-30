@@ -174,84 +174,101 @@ struct StudioView: View {
     // MARK: - Transport & Playback Bar
 
     private var transportBar: some View {
-        HStack(spacing: 12) {
-            // Timecode readout
-            Text(formattedTimecode)
-                .font(.system(.caption, design: .monospaced).weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-
-            Spacer()
-
-            // Frame step & play controls
-            HStack(spacing: 16) {
-                Button {
-                    Task { await engine.stepFrames(-1) }
-                } label: {
-                    Image(systemName: "backward.frame.fill")
-                        .font(.system(size: 15))
-                }
-
-                Button {
-                    engine.togglePlayback()
-                } label: {
-                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .background(Color.accentColor, in: Circle())
-                }
-
-                Button {
-                    Task { await engine.stepFrames(1) }
-                } label: {
-                    Image(systemName: "forward.frame.fill")
-                        .font(.system(size: 15))
-                }
-            }
-            .foregroundStyle(.white)
-
-            Spacer()
-
-            // Preview resolution cycle
-            Menu {
-                ForEach(PreviewResolution.allCases) { res in
-                    Button {
-                        engine.previewResolution = res
-                    } label: {
-                        if engine.previewResolution == res {
-                            Label(res.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(res.rawValue)
+        VStack(spacing: 4) {
+            if let comp = engine.activeComp, comp.duration > 0 {
+                Slider(
+                    value: Binding(
+                        get: { min(max(0, engine.currentTime), comp.duration) },
+                        set: { newTime in
+                            Task { await engine.seek(to: newTime) }
                         }
+                    ),
+                    in: 0...comp.duration
+                )
+                .tint(Color.accentColor)
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+            }
+
+            HStack(spacing: 12) {
+                // Timecode readout
+                Text(formattedTimecode)
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+
+                Spacer()
+
+                // Frame step & play controls
+                HStack(spacing: 16) {
+                    Button {
+                        Task { await engine.stepFrames(-1) }
+                    } label: {
+                        Image(systemName: "backward.frame.fill")
+                            .font(.system(size: 15))
+                    }
+
+                    Button {
+                        engine.togglePlayback()
+                    } label: {
+                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.accentColor, in: Circle())
+                    }
+
+                    Button {
+                        Task { await engine.stepFrames(1) }
+                    } label: {
+                        Image(systemName: "forward.frame.fill")
+                            .font(.system(size: 15))
                     }
                 }
-                Divider()
-                Toggle("Transparency Grid", isOn: $engine.showTransparencyGrid)
-            } label: {
-                Text(engine.previewResolution.shortLabel)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
-            }
+                .foregroundStyle(.white)
 
-            // Add Layer (+) button
-            Button {
-                showAddLayer = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                Spacer()
+
+                // Preview resolution cycle
+                Menu {
+                    ForEach(PreviewResolution.allCases) { res in
+                        Button {
+                            engine.previewResolution = res
+                        } label: {
+                            if engine.previewResolution == res {
+                                Label(res.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(res.rawValue)
+                            }
+                        }
+                    }
+                    Divider()
+                    Toggle("Transparency Grid", isOn: $engine.showTransparencyGrid)
+                } label: {
+                    Text(engine.previewResolution.shortLabel)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                }
+
+                // Add Layer (+) button
+                Button {
+                    showAddLayer = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.14), in: Circle())
+                }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
         .background(Color(red: 0.085, green: 0.09, blue: 0.115))
     }
 

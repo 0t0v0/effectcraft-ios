@@ -129,3 +129,65 @@ fn c_ffi_roundtrip_is_memory_and_panic_safe() {
         ec_session_free(handle);
     }
 }
+
+#[test]
+fn swift_json_schema_contract_all_demo_layers_and_effects() {
+    let session = IosSession::new(false);
+    session.execute("file.openDemoProject", json!({})).expect("demo");
+
+    let snap = session.snapshot().expect("initial snap");
+    println!("INITIAL SNAPSHOT KEYS: {:?}", snap.as_object().unwrap().keys().collect::<Vec<_>>());
+    println!("RENDER PROGRESS: {}", snap["renderProgress"]);
+    println!("SUMMARY SAMPLE: {}", snap["summary"]);
+    println!("CAPABILITIES SAMPLE: {}", snap["capabilities"]);
+
+    let layers = snap["comp"]["layers"].as_array().unwrap().clone();
+    for layer in &layers {
+        let id = layer["id"].as_u64().unwrap();
+        session.execute("layer.select", json!({"layers": [id]})).expect("select layer");
+        let s = session.snapshot().expect("layer snap");
+        let tree = &s["selectedLayerTree"];
+        assert!(tree.is_object(), "layer {id} should produce selectedLayerTree object");
+        // Walk every node in properties and verify uid/path/name/options shape
+        fn walk(node: &Value) {
+            assert!(node["path"].is_string(), "path not string: {node}");
+            assert!(node["uid"].is_u64(), "uid not u64: {node}");
+            assert!(node["name"].is_string(), "name not string: {node}");
+            if let Some(opts) = node.get("options") {
+                for o in opts.as_array().expect("options should be array") {
+                    assert!(o.is_object(), "option item: {o}");
+                    assert!(o["value"].is_u64() || o["value"].is_i64(), "option value: {o}");
+                    assert!(o["label"].is_string(), "option label: {o}");
+                }
+            }
+            if let Some(children) = node.get("children").and_then(Value::as_array) {
+                for c in children {
+                    walk(c);
+                }
+            }
+        }
+        walk(&tree["properties"]);
+    }
+
+    let fx = session.list_effects(None).expect("list effects");
+    let arr = fx.as_array().expect("effects array");
+    println!("EFFECT SAMPLE 0: {}", arr[0]);
+    for e in arr {
+        assert!(e["id"].is_string());
+        assert!(e["name"].is_string());
+        assert!(e["category"].is_string());
+        assert!(e["gpu"].is_boolean());
+        for p in e["params"].as_array().unwrap() {
+            assert!(p["id"].is_string(), "param id: {p}");
+            assert!(p["name"].is_string(), "param name: {p}");
+            assert!(p["type"].is_string(), "param type: {p}");
+            if let Some(opts) = p.get("options") {
+                for o in opts.as_array().expect("param options array") {
+                    assert!(o["label"].is_string(), "param option: {o}");
+                }
+            }
+        }
+    }
+    println!("VALIDATED {} DEMO LAYERS AND {} EFFECTS", layers.len(), arr.len());
+}
+

@@ -88,7 +88,7 @@ struct StudioTimelineView: View {
                                     timeRuler(duration: duration, width: timelineWidth)
                                         .frame(width: timelineWidth, height: 28)
                                         .background(Color.black.opacity(0.28))
-                                        .gesture(scrubGesture(duration: duration, width: timelineWidth))
+                                        .highPriorityGesture(scrubGesture(duration: duration, width: timelineWidth))
 
                                     // Layer track bars
                                     ForEach(comp.layers) { layer in
@@ -150,7 +150,16 @@ struct StudioTimelineView: View {
 
             Spacer(minLength: 2)
 
-            if layer.switches.threeD {
+            if isSelected {
+                Button {
+                    onOpenInspector()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 22, height: 22)
+                }
+            } else if layer.switches.threeD {
                 Text("3D")
                     .font(.system(size: 8, weight: .black))
                     .foregroundStyle(.cyan)

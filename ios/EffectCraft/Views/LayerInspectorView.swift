@@ -331,8 +331,8 @@ struct LayerInspectorView: View {
                         Task { await engine.setProperty(layerId: layerId, path: node.path, value: idx) }
                     }
                 )) {
-                    ForEach(Array(options.enumerated()), id: \.offset) { idx, label in
-                        Text(label).tag(idx)
+                    ForEach(options) { opt in
+                        Text(opt.label).tag(opt.value)
                     }
                 }
                 .pickerStyle(.menu)

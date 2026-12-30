@@ -250,6 +250,35 @@ struct LayerTree: Decodable {
     let properties: PropNode
 }
 
+struct PopupOption: Decodable, Identifiable, Hashable {
+    let value: Int
+    let label: String
+
+    var id: Int { value }
+
+    enum CodingKeys: String, CodingKey {
+        case value, label
+    }
+
+    init(value: Int, label: String) {
+        self.value = value
+        self.label = label
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let text = try? single.decode(String.self)
+        {
+            self.value = 0
+            self.label = text
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.value = (try? c.decode(Int.self, forKey: .value)) ?? 0
+        self.label = (try? c.decode(String.self, forKey: .label)) ?? ""
+    }
+}
+
 struct PropNode: Decodable, Identifiable {
     let path: String
     let uid: UInt64
@@ -259,7 +288,7 @@ struct PropNode: Decodable, Identifiable {
     let value: JSONValue?
     let keys: [KeyframeInfo]?
     let expression: String?
-    let options: [String]?
+    let options: [PopupOption]?
     let enabled: Bool?
     let effect: String?
     let children: [PropNode]?
@@ -334,7 +363,7 @@ struct EffectParamSpec: Decodable, Identifiable {
     let name: String
     let type: String
     let defaultValue: JSONValue?
-    let options: [String]?
+    let options: [PopupOption]?
     let min: Double?
     let max: Double?
     let sliderMin: Double?
@@ -364,11 +393,12 @@ struct CapabilitiesInfo: Decodable {
 }
 
 struct RenderProgressInfo: Decodable {
-    let running: Bool?
-    let done: UInt64?
-    let total: UInt64?
-    let fraction: Double?
-    let activeItem: String?
+    let rendering: Bool?
+    let stage: String?
+    let framesDone: UInt64?
+    let framesTotal: UInt64?
+    let percent: Double?
+    let compName: String?
 }
 
 // MARK: - Studio Presets & Formats

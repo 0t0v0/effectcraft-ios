@@ -131,6 +131,9 @@ final class EffectCraftEngine: ObservableObject {
         }
         await loadEffectsCatalog()
         await refreshSnapshotAndRender()
+        if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
+            await selectLayer(id: first.id)
+        }
     }
 
     // MARK: - Low-Level FFI Helpers
@@ -379,6 +382,9 @@ final class EffectCraftEngine: ObservableObject {
     func openDemoProject() async {
         stopPlayback()
         if await execute("file.openDemoProject", params: [:], refresh: true) {
+            if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
+                await selectLayer(id: first.id)
+            }
             statusMessage = "Demo project loaded"
         }
     }
@@ -407,6 +413,9 @@ final class EffectCraftEngine: ObservableObject {
     func openComposition(id: UInt64) async {
         stopPlayback()
         _ = await execute("comp.open", params: ["comp": id], refresh: true)
+        if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
+            await selectLayer(id: first.id)
+        }
     }
 
     func addTextLayer(text: String, size: Double = 72, colorHex: String = "#ffffff", rtl: Bool = false) async {
@@ -490,16 +499,15 @@ final class EffectCraftEngine: ObservableObject {
 
     func moveLayerPosition(deltaX: Double, deltaY: Double, merge: Bool = true) async {
         guard let lid = selectedLayerId else { return }
-        _ = await execute(
-            "layer.transform",
-            params: [
-                "layer": lid,
-                "op": "offsetPosition",
-                "delta": [deltaX, deltaY],
-                "merge": merge,
-            ],
-            refresh: false
-        )
+        var params: [String: Any] = [
+            "layer": lid,
+            "op": "offsetPosition",
+            "delta": [deltaX, deltaY],
+        ]
+        if merge {
+            params["merge"] = "ios-drag-\(lid)"
+        }
+        _ = await execute("layer.transform", params: params, refresh: false)
         await renderCurrentFrame()
     }
 
@@ -532,7 +540,7 @@ final class EffectCraftEngine: ObservableObject {
             "value": value,
         ]
         if merge {
-            params["merge"] = true
+            params["merge"] = "ios-prop-\(layerId)-\(path)"
         }
         _ = await execute("prop.set", params: params, refresh: false)
         await renderCurrentFrame()

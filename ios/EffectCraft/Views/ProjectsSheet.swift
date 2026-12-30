@@ -9,7 +9,10 @@ struct ProjectsSheet: View {
     @State private var showOpenPicker: Bool = false
 
     private var comps: [ProjectItem] {
-        (engine.snapshot?.summary.items ?? []).filter { $0.type.lowercased() == "comp" }
+        (engine.snapshot?.summary.items ?? []).filter {
+            let t = $0.type.lowercased()
+            return t == "composition" || t == "comp"
+        }
     }
 
     var body: some View {
