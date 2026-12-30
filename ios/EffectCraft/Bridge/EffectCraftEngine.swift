@@ -144,6 +144,15 @@ final class EffectCraftEngine: ObservableObject {
         }
     }
 
+    private func runOnEngineOptional<T>(_ work: @escaping (OpaquePointer) -> T?) async -> T? {
+        guard let h = handle else { return nil }
+        return await withCheckedContinuation { continuation in
+            engineQueue.async {
+                continuation.resume(returning: work(h))
+            }
+        }
+    }
+
     @discardableResult
     func execute(_ commandId: String, params: [String: Any] = [:], refresh: Bool = false) async -> Bool {
         let jsonStr: String
@@ -155,9 +164,9 @@ final class EffectCraftEngine: ObservableObject {
             jsonStr = "{}"
         }
 
-        let raw: String? = await runOnEngine { h in
-            commandId.withCString { cmdPtr in
-                jsonStr.withCString { paramsPtr in
+        let raw: String? = await runOnEngineOptional { h -> String? in
+            commandId.withCString { cmdPtr -> String? in
+                jsonStr.withCString { paramsPtr -> String? in
                     guard let ptr = ec_execute(h, cmdPtr, paramsPtr) else { return nil }
                     defer { ec_string_free(ptr) }
                     return String(cString: ptr)
@@ -185,7 +194,7 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func refreshSnapshot() async {
-        let raw: String? = await runOnEngine { h in
+        let raw: String? = await runOnEngineOptional { h -> String? in
             guard let ptr = ec_get_snapshot(h) else { return nil }
             defer { ec_string_free(ptr) }
             return String(cString: ptr)
@@ -210,7 +219,7 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func loadEffectsCatalog() async {
-        let raw: String? = await runOnEngine { h in
+        let raw: String? = await runOnEngineOptional { h -> String? in
             guard let ptr = ec_list_effects(h, nil) else { return nil }
             defer { ec_string_free(ptr) }
             return String(cString: ptr)
@@ -666,9 +675,9 @@ final class EffectCraftEngine: ObservableObject {
         let fileName = "\(compName)_\(stamp).\(format.fileExtension)"
         let outURL = exportsDirectory().appendingPathComponent(fileName)
 
-        let raw: String? = await runOnEngine { h in
-            outURL.path.withCString { pathPtr in
-                format.rawValue.withCString { fmtPtr in
+        let raw: String? = await runOnEngineOptional { h -> String? in
+            outURL.path.withCString { pathPtr -> String? in
+                format.rawValue.withCString { fmtPtr -> String? in
                     guard let ptr = ec_export_comp(h, pathPtr, fmtPtr, resolutionDiv, startSec, endSec) else {
                         return nil
                     }

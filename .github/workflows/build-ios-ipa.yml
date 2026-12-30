@@ -71,8 +71,12 @@ jobs:
           workspaces: rust
           key: ios-arm64
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (prebuilt binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          (cd /tmp/xcodegen_pkg/xcodegen && (./install.sh || sudo ./install.sh))
+          xcodegen --version
 
       - name: Build EffectCraftCore.xcframework (Rust + Metal)
         run: |
