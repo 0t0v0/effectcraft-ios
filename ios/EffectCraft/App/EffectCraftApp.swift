@@ -14,6 +14,7 @@ struct EffectCraftApp: App {
                 }
             }
             .environmentObject(engine)
+            .environment(\.layoutDirection, .rightToLeft)
             .preferredColorScheme(.dark)
             .onOpenURL { url in
                 Task {

@@ -14,29 +14,29 @@ struct ExportSheet: View {
         NavigationStack {
             Form {
                 if let comp = engine.activeComp {
-                    Section("Composition") {
-                        LabeledContent("Name", value: comp.name)
-                        LabeledContent("Dimensions", value: "\(comp.width / resolutionDiv) × \(comp.height / resolutionDiv)")
-                        LabeledContent("Frame Rate", value: String(format: "%.2f fps", comp.frameRate))
-                        LabeledContent("Duration", value: String(format: "%.2f s", comp.duration))
+                    Section("تفاصيل المشهد") {
+                        LabeledContent("الاسم", value: comp.name)
+                        LabeledContent("الأبعاد", value: "\(comp.width / resolutionDiv) × \(comp.height / resolutionDiv)")
+                        LabeledContent("الفريمات", value: String(format: "%.2f فريم/ث", comp.frameRate))
+                        LabeledContent("المدة", value: String(format: "%.2f ثانية", comp.duration))
                     }
                 }
 
-                Section("Pure-Rust Encoder") {
-                    Picker("Format", selection: $selectedFormat) {
+                Section("إعدادات التصدير (محرك Rust)") {
+                    Picker("الصيغة", selection: $selectedFormat) {
                         ForEach(ExportFormatOption.allCases) { fmt in
                             Text(fmt.displayName).tag(fmt)
                         }
                     }
 
-                    Picker("Resolution", selection: $resolutionDiv) {
-                        Text("Full (100%)").tag(UInt32(1))
-                        Text("Half (50%)").tag(UInt32(2))
-                        Text("Quarter (25%)").tag(UInt32(4))
+                    Picker("الدقة", selection: $resolutionDiv) {
+                        Text("كاملة (100%)").tag(UInt32(1))
+                        Text("نصف (50%)").tag(UInt32(2))
+                        Text("ربع (25%)").tag(UInt32(4))
                     }
                     .pickerStyle(.segmented)
 
-                    Toggle("Export Work Area Only", isOn: $useWorkArea)
+                    Toggle("تصدير منطقة العمل فقط (Work Area)", isOn: $useWorkArea)
                         .tint(Color.accentColor)
                 }
 
@@ -45,7 +45,7 @@ struct ExportSheet: View {
                         HStack(spacing: 12) {
                             ProgressView()
                                 .tint(Color.accentColor)
-                            Text("Rendering with EffectCraft engine...")
+                            Text("جاري الرندر والتصدير بمحرك EffectCraft...")
                                 .font(.subheadline)
                         }
                         .padding(.vertical, 6)
@@ -53,7 +53,7 @@ struct ExportSheet: View {
                         Button {
                             Task { await runExport() }
                         } label: {
-                            Label("Render & Export", systemImage: "film.stack")
+                            Label("بدء الرندر والتصدير", systemImage: "film.stack")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
@@ -61,11 +61,11 @@ struct ExportSheet: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } footer: {
-                    Text("Uses EffectCraft's built-in pure-Rust encoders (H.264, HEVC, AV1, ProRes, VP9, GIF, Lottie) — no FFmpeg required.")
+                    Text("يستخدم مشفّرات EffectCraft المدمجة (H.264, HEVC, AV1, ProRes, VP9, GIF, Lottie) بدون الحاجة لـ FFmpeg.")
                 }
 
                 if let url = exportedURL {
-                    Section("Export Complete") {
+                    Section("اكتمل التصدير بنجاح") {
                         Label(url.lastPathComponent, systemImage: "checkmark.seal.fill")
                             .foregroundStyle(.green)
 
@@ -79,7 +79,7 @@ struct ExportSheet: View {
                                 }
                             } label: {
                                 Label(
-                                    savedToPhotos ? "Saved to Photos" : "Save to iPhone Photos",
+                                    savedToPhotos ? "تم الحفظ في ألبوم الصور" : "حفظ في ألبوم صور الآيفون",
                                     systemImage: savedToPhotos ? "checkmark.circle.fill" : "square.and.arrow.down"
                                 )
                             }
@@ -87,16 +87,16 @@ struct ExportSheet: View {
                         }
 
                         ShareLink(item: url) {
-                            Label("Share or Save to Files", systemImage: "square.and.arrow.up")
+                            Label("مشاركة أو حفظ في الملفات", systemImage: "square.and.arrow.up")
                         }
                     }
                 }
             }
-            .navigationTitle("Render Queue Export")
+            .navigationTitle("تصدير المشروع")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("إغلاق") { dismiss() }
                 }
             }
         }

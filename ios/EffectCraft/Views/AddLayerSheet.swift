@@ -6,12 +6,12 @@ struct AddLayerSheet: View {
     @EnvironmentObject private var engine: EffectCraftEngine
     @Environment(\.dismiss) private var dismiss
 
-    @State private var textContent: String = "EffectCraft"
+    @State private var textContent: String = "نص جديد"
     @State private var textSize: Double = 84
     @State private var textColorHex: String = "#ffffff"
-    @State private var textRTL: Bool = false
+    @State private var textRTL: Bool = true
 
-    @State private var solidName: String = "Background Solid"
+    @State private var solidName: String = "خلفية لونية"
     @State private var solidColorHex: String = "#1e1b4b"
 
     @State private var shapeKind: String = "rounded"
@@ -24,20 +24,67 @@ struct AddLayerSheet: View {
 
     private let colorSwatches = ["#ffffff", "#e0368f", "#38bdf8", "#a855f7", "#22c55e", "#f59e0b", "#ef4444", "#1e1b4b", "#090b10"]
     private let shapeKinds = [
-        ("rect", "Rectangle", "rectangle.fill"),
-        ("rounded", "Rounded", "rectangle.roundedtop.fill"),
-        ("ellipse", "Ellipse", "circle.fill"),
-        ("star", "Star", "star.fill"),
-        ("polygon", "Polygon", "hexagon.fill"),
+        ("rect", "مستطيل", "rectangle.fill"),
+        ("rounded", "دائري الحواف", "rectangle.roundedtop.fill"),
+        ("ellipse", "دائرة", "circle.fill"),
+        ("star", "نجمة", "star.fill"),
+        ("polygon", "مضلع", "hexagon.fill"),
     ]
 
     var body: some View {
         NavigationStack {
             List {
-                // Media Import (Photos & Files)
-                Section("Import Footage & Media") {
+                // نول + طبقة تعديل مثل After Effects بالأعلى مباشرة!
+                Section("طبقات التحكم والتأثيرات (مثل After Effects)") {
+                    Button {
+                        Task {
+                            await engine.addNullLayer()
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "viewfinder")
+                                .font(.title3)
+                                .foregroundStyle(.purple)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("كائن نول — Null Object")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.white)
+                                Text("اربط به عدة طبقات (Parent) لتحريكها معاً بالكي فريم والاهتزاز")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Button {
+                        Task {
+                            await engine.addAdjustmentLayer()
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "circle.lefthalf.filled")
+                                .font(.title3)
+                                .foregroundStyle(.orange)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("طبقة تعديل — Adjustment Layer")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.white)
+                                Text("أضف عليها التأثيرات (الأفكتات) لتُطبّق على كل الطبقات أسفلها")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // استيراد فيديو وصور
+                Section("استيراد فيديو وصور وملفات") {
                     PhotosPicker(selection: $selectedPhotoItem, matching: .any(of: [.images, .videos])) {
-                        Label("Import Photo or Video from Photos", systemImage: "photo.on.rectangle.angled")
+                        Label("استيراد فيديو أو صورة من ألبوم الآيفون", systemImage: "photo.on.rectangle.angled")
                             .foregroundStyle(.white)
                     }
                     .onChange(of: selectedPhotoItem) { _, newItem in
@@ -48,21 +95,22 @@ struct AddLayerSheet: View {
                     Button {
                         showFileImporter = true
                     } label: {
-                        Label("Import from Files (MP4, MOV, PNG, SVG, PSD, Lottie, AEP)", systemImage: "doc.badge.plus")
+                        Label("استيراد من الملفات (MP4, MOV, PNG, SVG, PSD, Lottie, AEP)", systemImage: "doc.badge.plus")
                             .foregroundStyle(.white)
                     }
                 }
 
-                // Text Layer
-                Section("Text Layer") {
-                    TextField("Enter text (supports Arabic & English)...", text: $textContent)
+                // طبقة نص
+                Section("طبقة نص") {
+                    TextField("اكتب النص هنا...", text: $textContent)
                     HStack {
-                        Text("Size: \(Int(textSize)) pt")
+                        Text("الحجم: \(Int(textSize))")
                             .font(.caption)
                         Slider(value: $textSize, in: 16...240)
+                            .environment(\.layoutDirection, .leftToRight)
                             .tint(Color.accentColor)
                     }
-                    Toggle("Right-to-Left (Arabic / RTL)", isOn: $textRTL)
+                    Toggle("اتجاه عربي من اليمين لليسار (RTL)", isOn: $textRTL)
                         .tint(Color.accentColor)
                     swatchRow(selectedHex: $textColorHex)
                     Button {
@@ -71,14 +119,14 @@ struct AddLayerSheet: View {
                             dismiss()
                         }
                     } label: {
-                        Label("Add Text Layer", systemImage: "textformat")
+                        Label("إضافة طبقة نص", systemImage: "textformat")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                 }
 
-                // Shape Layer
-                Section("Shape Layer") {
+                // طبقة شكل
+                Section("طبقة شكل (Shape)") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(shapeKinds, id: \.0) { kind, label, icon in
@@ -100,7 +148,7 @@ struct AddLayerSheet: View {
                         Task {
                             await engine.addShapeLayer(
                                 kind: shapeKind,
-                                name: "\(shapeKind.capitalized) Shape",
+                                name: "شكل \(shapeKind)",
                                 fillHex: shapeFillHex,
                                 strokeHex: shapeStrokeHex,
                                 strokeWidth: shapeStrokeWidth
@@ -108,15 +156,15 @@ struct AddLayerSheet: View {
                             dismiss()
                         }
                     } label: {
-                        Label("Add Shape Layer", systemImage: "pentagon.fill")
+                        Label("إضافة شكل", systemImage: "pentagon.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                 }
 
-                // Solid Layer
-                Section("Solid Layer") {
-                    TextField("Solid Name", text: $solidName)
+                // طبقة خلفية لونية
+                Section("طبقة لون (Solid)") {
+                    TextField("اسم الطبقة", text: $solidName)
                     swatchRow(selectedHex: $solidColorHex)
                     Button {
                         Task {
@@ -124,39 +172,21 @@ struct AddLayerSheet: View {
                             dismiss()
                         }
                     } label: {
-                        Label("Add Solid Layer", systemImage: "square.fill")
+                        Label("إضافة خلفية لونية", systemImage: "square.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                 }
 
-                // Compositing & 3D Utility Layers
-                Section("Compositing & 3D") {
-                    Button {
-                        Task {
-                            await engine.addAdjustmentLayer()
-                            dismiss()
-                        }
-                    } label: {
-                        Label("Adjustment Layer", systemImage: "circle.lefthalf.filled")
-                    }
-
-                    Button {
-                        Task {
-                            await engine.addNullLayer()
-                            dismiss()
-                        }
-                    } label: {
-                        Label("Null Object (Rigging / Parent)", systemImage: "viewfinder")
-                    }
-
+                // كاميرا وإضاءة 3D
+                Section("ثلاثي الأبعاد (3D)") {
                     Button {
                         Task {
                             await engine.addCameraLayer()
                             dismiss()
                         }
                     } label: {
-                        Label("3D Camera", systemImage: "video.fill")
+                        Label("كاميرا 3D (Camera)", systemImage: "video.fill")
                     }
 
                     Button {
@@ -165,15 +195,15 @@ struct AddLayerSheet: View {
                             dismiss()
                         }
                     } label: {
-                        Label("3D Light", systemImage: "lightbulb.fill")
+                        Label("إضاءة 3D (Light)", systemImage: "lightbulb.fill")
                     }
                 }
             }
-            .navigationTitle("Add Layer")
+            .navigationTitle("إضافة طبقة")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button("إغلاق") { dismiss() }
                 }
             }
             .fileImporter(
@@ -222,7 +252,7 @@ struct AddLayerSheet: View {
                 dismiss()
             }
         } catch {
-            engine.errorMessage = "Photo import failed: \(error.localizedDescription)"
+            engine.errorMessage = "فشل استيراد الملف من الصور: \(error.localizedDescription)"
         }
     }
 }

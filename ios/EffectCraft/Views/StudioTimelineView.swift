@@ -3,133 +3,219 @@ import SwiftUI
 struct StudioTimelineView: View {
     @EnvironmentObject private var engine: EffectCraftEngine
     var onOpenInspector: () -> Void
+    var onOpenAddLayer: () -> Void
 
     @State private var pixelsPerSecond: CGFloat = 56
-    private let labelColumnWidth: CGFloat = 148
-    private let rowHeight: CGFloat = 46
+    private let labelColumnWidth: CGFloat = 160
+    private let rowHeight: CGFloat = 48
 
     var body: some View {
         if let comp = engine.activeComp {
             let duration = max(comp.duration, 1.0)
             let timelineWidth = max(240, CGFloat(duration) * pixelsPerSecond)
+            let layersById = Dictionary(uniqueKeysWithValues: comp.layers.map { ($0.id, $0) })
 
             VStack(spacing: 0) {
-                // Header row: Layer actions + Zoom slider
-                HStack(spacing: 8) {
-                    Text("\(comp.layers.count) Layers")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.6))
-
-                    if engine.selectedLayerId != nil {
+                // شريط أدوات سريع مثل After Effects: إضافة نول + طبقة تعديل + ترتيب + حذف + زوم
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
                         Button {
-                            Task { await engine.duplicateSelectedLayers() }
+                            Task {
+                                await engine.addNullLayer()
+                                onOpenInspector()
+                            }
                         } label: {
-                            Image(systemName: "plus.square.on.square")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.85))
+                            Label("+ نول (Null)", systemImage: "viewfinder")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.purple.opacity(0.55), in: Capsule())
                         }
 
-                        Button(role: .destructive) {
-                            Task { await engine.deleteSelectedLayers() }
+                        Button {
+                            Task {
+                                await engine.addAdjustmentLayer()
+                                onOpenInspector()
+                            }
                         } label: {
-                            Image(systemName: "trash")
-                                .font(.caption)
-                                .foregroundStyle(.red.opacity(0.9))
+                            Label("+ طبقة تعديل (FX)", systemImage: "circle.lefthalf.filled")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.orange.opacity(0.55), in: Capsule())
                         }
+
+                        Button {
+                            onOpenAddLayer()
+                        } label: {
+                            Label("+ طبقة/ميديا", systemImage: "plus")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                        }
+
+                        if let selId = engine.selectedLayerId {
+                            Divider().frame(height: 16).overlay(Color.white.opacity(0.15))
+
+                            Button {
+                                Task { await engine.moveLayerOrder(layerId: selId, up: true) }
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.white.opacity(0.08), in: Circle())
+                            }
+
+                            Button {
+                                Task { await engine.moveLayerOrder(layerId: selId, up: false) }
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.white.opacity(0.08), in: Circle())
+                            }
+
+                            Button {
+                                Task { await engine.duplicateSelectedLayers() }
+                            } label: {
+                                Image(systemName: "plus.square.on.square")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.white.opacity(0.08), in: Circle())
+                            }
+
+                            Button(role: .destructive) {
+                                Task { await engine.deleteSelectedLayers() }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .foregroundStyle(.red.opacity(0.95))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.red.opacity(0.15), in: Circle())
+                            }
+                        }
+
+                        HStack(spacing: 4) {
+                            Image(systemName: "minus.magnifyingglass")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.5))
+                            Slider(value: $pixelsPerSecond, in: 24...180)
+                                .frame(width: 72)
+                                .tint(Color.accentColor)
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                        .environment(\.layoutDirection, .leftToRight)
                     }
-
-                    Spacer()
-
-                    Image(systemName: "minus.magnifyingglass")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.5))
-                    Slider(value: $pixelsPerSecond, in: 24...180)
-                        .frame(width: 90)
-                        .tint(Color.accentColor)
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.5))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.black.opacity(0.22))
+                .background(Color.black.opacity(0.25))
 
-                // Main Split Timeline: Fixed Layer Headers + Scrollable Track Area
-                ScrollView(.vertical, showsIndicators: true) {
-                    HStack(alignment: .top, spacing: 0) {
-                        // Left column: Layer headers
-                        VStack(spacing: 0) {
-                            // Ruler spacer
-                            HStack {
-                                Text("LAYERS")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.45))
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(Color.black.opacity(0.28))
-
-                            ForEach(comp.layers) { layer in
-                                layerHeaderRow(layer)
-                                Divider().overlay(Color.white.opacity(0.06))
-                            }
+                if comp.layers.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "square.3.layers.3d")
+                            .font(.system(size: 32))
+                            .foregroundStyle(.white.opacity(0.35))
+                        Text("لا توجد طبقات في المشهد بعد")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                        Text("أضف فيديو أو صورة أو نص، ثم أضف نول (Null) أو طبقة تعديل (FX) لتطبيق التأثيرات والكي فريم.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.55))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button {
+                            onOpenAddLayer()
+                        } label: {
+                            Label("إضافة أول طبقة", systemImage: "plus")
+                                .font(.caption.weight(.bold))
                         }
-                        .frame(width: labelColumnWidth)
-                        .background(Color(red: 0.09, green: 0.095, blue: 0.125))
-
-                        Divider().overlay(Color.white.opacity(0.1))
-
-                        // Right column: Scrubbable ruler + layer bars + playhead
-                        ScrollView(.horizontal, showsIndicators: true) {
-                            ZStack(alignment: .topLeading) {
-                                VStack(spacing: 0) {
-                                    // Time ruler
-                                    timeRuler(duration: duration, width: timelineWidth)
-                                        .frame(width: timelineWidth, height: 28)
-                                        .background(Color.black.opacity(0.28))
-                                        .highPriorityGesture(scrubGesture(duration: duration, width: timelineWidth))
-
-                                    // Layer track bars
-                                    ForEach(comp.layers) { layer in
-                                        layerTrackBar(layer: layer, duration: duration, width: timelineWidth)
-                                            .frame(width: timelineWidth, height: rowHeight)
-                                        Divider().overlay(Color.white.opacity(0.06))
-                                    }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        HStack(alignment: .top, spacing: 0) {
+                            // عمود أسماء الطبقات
+                            VStack(spacing: 0) {
+                                HStack {
+                                    Text("الطبقات (\(comp.layers.count))")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.55))
+                                    Spacer()
                                 }
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(Color.black.opacity(0.28))
 
-                                // Playhead vertical line
-                                let playheadX = CGFloat(min(max(0, engine.currentTime), duration)) * pixelsPerSecond
-                                VStack(spacing: 0) {
-                                    TriangleDown()
-                                        .fill(Color.accentColor)
-                                        .frame(width: 12, height: 8)
-                                    Rectangle()
-                                        .fill(Color.accentColor)
-                                        .frame(width: 2)
-                                        .frame(maxHeight: .infinity)
+                                ForEach(comp.layers) { layer in
+                                    let parentName = layer.parent.flatMap { layersById[$0]?.name }
+                                    layerHeaderRow(layer, parentName: parentName)
+                                    Divider().overlay(Color.white.opacity(0.06))
                                 }
-                                .frame(height: 28 + CGFloat(comp.layers.count) * (rowHeight + 1))
-                                .offset(x: playheadX - 6)
-                                .allowsHitTesting(false)
                             }
+                            .frame(width: labelColumnWidth)
+                            .background(Color(red: 0.09, green: 0.095, blue: 0.125))
+
+                            Divider().overlay(Color.white.opacity(0.1))
+
+                            // المسطرة الزمنية وشرائط الطبقات (تتدفق من اليسار لليمين 0s -> نهاية الفيديو)
+                            ScrollView(.horizontal, showsIndicators: true) {
+                                ZStack(alignment: .topLeading) {
+                                    VStack(spacing: 0) {
+                                        timeRuler(duration: duration, width: timelineWidth)
+                                            .frame(width: timelineWidth, height: 28)
+                                            .background(Color.black.opacity(0.28))
+                                            .highPriorityGesture(scrubGesture(duration: duration, width: timelineWidth))
+
+                                        ForEach(comp.layers) { layer in
+                                            layerTrackBar(layer: layer, duration: duration, width: timelineWidth)
+                                                .frame(width: timelineWidth, height: rowHeight)
+                                            Divider().overlay(Color.white.opacity(0.06))
+                                        }
+                                    }
+
+                                    let playheadX = CGFloat(min(max(0, engine.currentTime), duration)) * pixelsPerSecond
+                                    VStack(spacing: 0) {
+                                        TriangleDown()
+                                            .fill(Color.accentColor)
+                                            .frame(width: 12, height: 8)
+                                        Rectangle()
+                                            .fill(Color.accentColor)
+                                            .frame(width: 2)
+                                            .frame(maxHeight: .infinity)
+                                    }
+                                    .frame(height: 28 + CGFloat(comp.layers.count) * (rowHeight + 1))
+                                    .offset(x: playheadX - 6)
+                                    .allowsHitTesting(false)
+                                }
+                            }
+                            .environment(\.layoutDirection, .leftToRight)
                         }
                     }
                 }
             }
         } else {
             ContentUnavailableView(
-                "No Active Composition",
+                "لا يوجد مشهد نشط",
                 systemImage: "film.stack",
-                description: Text("Tap the folder button above to create a composition or open the demo project.")
+                description: Text("ارجع إلى مشاريعي لإنشاء مشروع جديد.")
             )
         }
     }
 
-    private func layerHeaderRow(_ layer: LayerInfo) -> some View {
+    private func layerHeaderRow(_ layer: LayerInfo, parentName: String?) -> some View {
         let isSelected = engine.selectedLayerId == layer.id
         return HStack(spacing: 6) {
-            // Eye visibility toggle
             Button {
                 Task { await engine.toggleLayerSwitch(layerId: layer.id, switchName: "video") }
             } label: {
@@ -143,10 +229,23 @@ struct StudioTimelineView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(layer.accentColor)
 
-            Text(layer.name)
-                .font(.caption.weight(isSelected ? .bold : .medium))
-                .foregroundStyle(isSelected ? .white : .white.opacity(0.85))
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(layer.name)
+                    .font(.caption.weight(isSelected ? .bold : .medium))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.88))
+                    .lineLimit(1)
+
+                if let parentName {
+                    HStack(spacing: 2) {
+                        Image(systemName: "link")
+                            .font(.system(size: 8))
+                        Text(parentName)
+                            .font(.system(size: 9))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.purple.opacity(0.95))
+                }
+            }
 
             Spacer(minLength: 2)
 
@@ -154,10 +253,11 @@ struct StudioTimelineView: View {
                 Button {
                     onOpenInspector()
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 22, height: 22)
+                    Image(systemName: "diamond.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.yellow)
+                        .frame(width: 24, height: 24)
+                        .background(Color.yellow.opacity(0.16), in: Circle())
                 }
             } else if layer.switches.threeD {
                 Text("3D")
@@ -189,7 +289,6 @@ struct StudioTimelineView: View {
         let endX = CGFloat(min(duration, max(layer.inPoint + 0.05, layer.outPoint))) * pixelsPerSecond
         let barW = max(14, endX - startX)
 
-        // Gather keyframe timestamps if this is the selected layer
         let keyTimes: [Double] = {
             guard isSelected, let tree = engine.snapshot?.selectedLayerTree, tree.id == layer.id else {
                 return []
@@ -202,7 +301,6 @@ struct StudioTimelineView: View {
             Rectangle()
                 .fill(isSelected ? Color.white.opacity(0.04) : Color.clear)
 
-            // Colored duration bar
             RoundedRectangle(cornerRadius: 6)
                 .fill(layer.accentColor.opacity(layer.switches.video ? 0.42 : 0.14))
                 .overlay(
@@ -219,15 +317,14 @@ struct StudioTimelineView: View {
                 }
                 .offset(x: startX)
 
-            // Golden keyframe diamonds
             ForEach(keyTimes, id: \.self) { t in
                 let kx = CGFloat(max(0, layer.start + t)) * pixelsPerSecond
                 Rectangle()
                     .fill(Color.yellow)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
                     .rotationEffect(.degrees(45))
-                    .shadow(color: .black.opacity(0.7), radius: 2)
-                    .offset(x: kx - 3.5)
+                    .shadow(color: .black.opacity(0.8), radius: 2)
+                    .offset(x: kx - 4)
             }
         }
         .contentShape(Rectangle())
@@ -249,7 +346,6 @@ struct StudioTimelineView: View {
                 let label = Text("\(sec)s").font(.system(size: 9, design: .monospaced)).foregroundStyle(.white.opacity(0.55))
                 ctx.draw(label, at: CGPoint(x: x + 12, y: 8))
 
-                // Half-second minor tick
                 let halfX = x + pixelsPerSecond * 0.5
                 if halfX < size.width {
                     var minor = Path()

@@ -1,16 +1,16 @@
 import SwiftUI
 
 enum StudioDeckTab: String, CaseIterable, Identifiable {
-    case timeline = "Timeline"
-    case inspector = "Inspector"
-    case effects = "Effects"
+    case timeline = "التايملاين"
+    case inspector = "الخصائص والكي فريم"
+    case effects = "التأثيرات"
 
     var id: String { rawValue }
 
     var icon: String {
         switch self {
         case .timeline: return "slider.horizontal.below.rectangle"
-        case .inspector: return "dial.medium.fill"
+        case .inspector: return "diamond.fill"
         case .effects: return "sparkles"
         }
     }
@@ -56,7 +56,7 @@ struct StudioView: View {
                     VStack(spacing: 0) {
                         topToolbar
                         ViewportCanvasView()
-                            .frame(height: max(220, geo.size.height * 0.36))
+                            .frame(height: max(210, geo.size.height * 0.34))
                         transportBar
                         deckTabBar
                         deckContent
@@ -65,7 +65,6 @@ struct StudioView: View {
                     }
                 }
 
-                // Floating Status / Error Pill
                 if let err = engine.errorMessage {
                     toastBanner(text: err, isError: true) {
                         engine.errorMessage = nil
@@ -99,11 +98,11 @@ struct StudioView: View {
 
     private var topToolbar: some View {
         HStack(spacing: 8) {
-            // Back to My Projects (auto-saves current project)
+            // رجوع إلى مشاريعي مع حفظ تلقائي
             Button {
                 Task { await engine.closeProjectToHome() }
             } label: {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 32, height: 32)
@@ -129,14 +128,14 @@ struct StudioView: View {
 
             Spacer()
 
-            // Undo / Redo
-            HStack(spacing: 4) {
+            // تراجع / إعادة
+            HStack(spacing: 2) {
                 Button {
                     Task { await engine.undo() }
                 } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                 }
                 .disabled(!(engine.snapshot?.canUndo ?? false))
 
@@ -145,31 +144,31 @@ struct StudioView: View {
                 } label: {
                     Image(systemName: "arrow.uturn.forward")
                         .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                 }
                 .disabled(!(engine.snapshot?.canRedo ?? false))
             }
             .foregroundStyle(.white)
 
-            // Graph Editor shortcut
+            // محرر المنحنيات (Graph Editor)
             Button {
                 showGraphEditor = true
             } label: {
                 Image(systemName: "chart.xyaxis.line")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.yellow)
                     .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.08), in: Circle())
+                    .background(Color.yellow.opacity(0.14), in: Circle())
             }
 
-            // Export button
+            // تصدير
             Button {
                 showExport = true
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13, weight: .bold))
-                    Text("Export")
+                        .font(.system(size: 12, weight: .bold))
+                    Text("تصدير")
                         .font(.caption.weight(.bold))
                 }
                 .foregroundStyle(.white)
@@ -197,13 +196,14 @@ struct StudioView: View {
                     ),
                     in: 0...comp.duration
                 )
+                .environment(\.layoutDirection, .leftToRight)
                 .tint(Color.accentColor)
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
             }
 
-            HStack(spacing: 12) {
-                // Timecode readout
+            HStack(spacing: 10) {
+                // قراءة الوقت
                 Text(formattedTimecode)
                     .font(.system(.caption, design: .monospaced).weight(.semibold))
                     .foregroundStyle(Color.accentColor)
@@ -213,7 +213,7 @@ struct StudioView: View {
 
                 Spacer()
 
-                // Frame step & play controls
+                // أزرار التشغيل والتحريك فريم بفريم
                 HStack(spacing: 16) {
                     Button {
                         Task { await engine.stepFrames(-1) }
@@ -239,11 +239,12 @@ struct StudioView: View {
                             .font(.system(size: 15))
                     }
                 }
+                .environment(\.layoutDirection, .leftToRight)
                 .foregroundStyle(.white)
 
                 Spacer()
 
-                // Preview resolution cycle
+                // دقة المعاينة
                 Menu {
                     ForEach(PreviewResolution.allCases) { res in
                         Button {
@@ -257,7 +258,7 @@ struct StudioView: View {
                         }
                     }
                     Divider()
-                    Toggle("Transparency Grid", isOn: $engine.showTransparencyGrid)
+                    Toggle("شبكة الشفافية", isOn: $engine.showTransparencyGrid)
                 } label: {
                     Text(engine.previewResolution.shortLabel)
                         .font(.caption.weight(.bold))
@@ -267,15 +268,20 @@ struct StudioView: View {
                         .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
                 }
 
-                // Add Layer (+) button
+                // إضافة طبقة (+)
                 Button {
                     showAddLayer = true
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(Color.white.opacity(0.14), in: Circle())
+                    HStack(spacing: 3) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .bold))
+                        Text("إضافة")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.16), in: Capsule())
                 }
             }
             .padding(.horizontal, 12)
@@ -302,6 +308,7 @@ struct StudioView: View {
                              ? "\(tab.rawValue) (\(engine.effectsCatalog.count))"
                              : tab.rawValue)
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(isSelected ? .white : .white.opacity(0.5))
                     .frame(maxWidth: .infinity)
@@ -324,11 +331,17 @@ struct StudioView: View {
     private var deckContent: some View {
         switch selectedTab {
         case .timeline:
-            StudioTimelineView(onOpenInspector: { selectedTab = .inspector })
+            StudioTimelineView(
+                onOpenInspector: { selectedTab = .inspector },
+                onOpenAddLayer: { showAddLayer = true }
+            )
         case .inspector:
-            LayerInspectorView(onOpenEffects: { selectedTab = .effects })
+            LayerInspectorView(
+                onOpenEffects: { selectedTab = .effects },
+                onOpenGraphEditor: { showGraphEditor = true }
+            )
         case .effects:
-            EffectsBrowserView()
+            EffectsBrowserView(onApplied: { selectedTab = .inspector })
         }
     }
 

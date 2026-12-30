@@ -55,13 +55,13 @@ struct ViewportCanvasView: View {
                     VStack(spacing: 10) {
                         ProgressView()
                             .tint(Color.accentColor)
-                        Text("Rendering with EffectCraft...")
+                        Text("جاري الرندر بمحرك EffectCraft...")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.6))
                     }
                 }
 
-                // Bottom-left Engine / Metal Telemetry HUD
+                // مؤشر Metal والأبعاد وخطوط الأمان
                 VStack {
                     HStack {
                         Spacer()
@@ -114,6 +114,7 @@ struct ViewportCanvasView: View {
                 }
                 .padding(8)
             }
+            .environment(\.layoutDirection, .leftToRight)
             .clipped()
         }
     }
@@ -130,7 +131,6 @@ struct ViewportCanvasView: View {
                 let dyScreen = value.location.y - prev.y
                 lastDragLocation = value.location
 
-                // Map screen pixels to composition pixels
                 let fitScale = min(viewport.width / max(1, frameWidth), viewport.height / max(1, frameHeight)) * zoomScale
                 let compPerScreenX = (CGFloat(comp.width) / max(1, frameWidth)) / max(0.01, fitScale)
                 let compPerScreenY = (CGFloat(comp.height) / max(1, frameHeight)) / max(0.01, fitScale)

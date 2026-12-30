@@ -34,14 +34,14 @@ struct ProjectsHomeView: View {
                     .padding(.bottom, 32)
                 }
             }
-            .navigationTitle("EffectCraft")
+            .navigationTitle("مشاريعي")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showImportPicker = true
                     } label: {
-                        Label("Import", systemImage: "square.and.arrow.down")
+                        Label("استيراد", systemImage: "square.and.arrow.down")
                             .font(.subheadline.weight(.semibold))
                     }
                 }
@@ -63,15 +63,15 @@ struct ProjectsHomeView: View {
                 }
             }
             .alert(
-                "Rename Project",
+                "إعادة تسمية المشروع",
                 isPresented: Binding(
                     get: { projectToRename != nil },
                     set: { if !$0 { projectToRename = nil } }
                 )
             ) {
-                TextField("Project name", text: $renameDraft)
-                Button("Cancel", role: .cancel) { projectToRename = nil }
-                Button("Save") {
+                TextField("اسم المشروع", text: $renameDraft)
+                Button("إلغاء", role: .cancel) { projectToRename = nil }
+                Button("حفظ") {
                     if let project = projectToRename {
                         engine.renameSavedProject(project, newName: renameDraft)
                     }
@@ -79,21 +79,21 @@ struct ProjectsHomeView: View {
                 }
             }
             .alert(
-                "Delete Project?",
+                "حذف المشروع؟",
                 isPresented: Binding(
                     get: { projectToDelete != nil },
                     set: { if !$0 { projectToDelete = nil } }
                 )
             ) {
-                Button("Cancel", role: .cancel) { projectToDelete = nil }
-                Button("Delete", role: .destructive) {
+                Button("إلغاء", role: .cancel) { projectToDelete = nil }
+                Button("حذف نهائي", role: .destructive) {
                     if let project = projectToDelete {
                         Task { await engine.deleteSavedProject(project) }
                     }
                     projectToDelete = nil
                 }
             } message: {
-                Text("This permanently deletes \"\(projectToDelete?.name ?? "")\" from your iPhone.")
+                Text("سيتم حذف المشروع «\(projectToDelete?.name ?? "")» نهائياً من آيفونك.")
             }
         }
     }
@@ -115,17 +115,17 @@ struct ProjectsHomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("New Project")
+                    Text("مشروع جديد")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("9:16 Reels · 16:9 HD · 4K · 308+ Metal Effects")
+                    Text("ريلز 9:16 · يوتيوب 16:9 · 4K · نول وكي فريم و308 تأثير")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white.opacity(0.88))
                 }
 
                 Spacer()
 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.left")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white.opacity(0.8))
             }
@@ -147,12 +147,12 @@ struct ProjectsHomeView: View {
     private var myProjectsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("My Projects (\(engine.savedProjects.count))")
+                Text("مشاريعي المحفوظة (\(engine.savedProjects.count))")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
                 if !engine.savedProjects.isEmpty {
-                    Text("Tap ··· to delete or rename")
+                    Text("اضغط ··· للحذف أو التسمية")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.45))
                 }
@@ -163,10 +163,10 @@ struct ProjectsHomeView: View {
                     Image(systemName: "film.stack")
                         .font(.system(size: 38))
                         .foregroundStyle(.white.opacity(0.35))
-                    Text("No Projects Yet")
+                    Text("لا توجد مشاريع بعد")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
-                    Text("Tap New Project above to create your own composition, or import .ecproj / .aep / .lottie files.")
+                    Text("اضغط «مشروع جديد» بالأعلى لإنشاء مشروعك الخاص، أو استورد ملفات .ecproj أو .aep أو .lottie.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
                         .multilineTextAlignment(.center)
@@ -187,8 +187,7 @@ struct ProjectsHomeView: View {
 
     private func projectCard(_ project: SavedProject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Thumbnail area
-            ZStack(alignment: .topTrailing) {
+            ZStack(alignment: .topLeading) {
                 Button {
                     Task { await engine.openSavedProject(project) }
                 } label: {
@@ -214,29 +213,28 @@ struct ProjectsHomeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
 
-                // Actions menu (Rename, Duplicate, Share, Delete)
                 Menu {
                     Button {
                         Task { await engine.openSavedProject(project) }
                     } label: {
-                        Label("Open", systemImage: "play.fill")
+                        Label("فتح المشروع", systemImage: "play.fill")
                     }
 
                     Button {
                         renameDraft = project.name
                         projectToRename = project
                     } label: {
-                        Label("Rename", systemImage: "pencil")
+                        Label("إعادة تسمية", systemImage: "pencil")
                     }
 
                     Button {
                         engine.duplicateSavedProject(project)
                     } label: {
-                        Label("Duplicate", systemImage: "plus.square.on.square")
+                        Label("تكرار المشروع", systemImage: "plus.square.on.square")
                     }
 
                     ShareLink(item: project.url) {
-                        Label("Share (.ecproj)", systemImage: "square.and.arrow.up")
+                        Label("مشاركة (.ecproj)", systemImage: "square.and.arrow.up")
                     }
 
                     Divider()
@@ -244,7 +242,7 @@ struct ProjectsHomeView: View {
                     Button(role: .destructive) {
                         projectToDelete = project
                     } label: {
-                        Label("Delete Project", systemImage: "trash")
+                        Label("حذف المشروع", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -256,7 +254,6 @@ struct ProjectsHomeView: View {
                 }
             }
 
-            // Metadata
             Button {
                 Task { await engine.openSavedProject(project) }
             } label: {
@@ -287,23 +284,23 @@ struct ProjectsHomeView: View {
             Button {
                 Task { await engine.openSavedProject(project) }
             } label: {
-                Label("Open", systemImage: "play.fill")
+                Label("فتح المشروع", systemImage: "play.fill")
             }
             Button {
                 renameDraft = project.name
                 projectToRename = project
             } label: {
-                Label("Rename", systemImage: "pencil")
+                Label("إعادة تسمية", systemImage: "pencil")
             }
             Button {
                 engine.duplicateSavedProject(project)
             } label: {
-                Label("Duplicate", systemImage: "plus.square.on.square")
+                Label("تكرار المشروع", systemImage: "plus.square.on.square")
             }
             Button(role: .destructive) {
                 projectToDelete = project
             } label: {
-                Label("Delete Project", systemImage: "trash")
+                Label("حذف المشروع", systemImage: "trash")
             }
         }
     }
@@ -312,7 +309,7 @@ struct ProjectsHomeView: View {
 
     private var optionalTemplatesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Quick Start")
+            Text("خيارات إضافية")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.white.opacity(0.7))
 
@@ -322,7 +319,7 @@ struct ProjectsHomeView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "doc.badge.plus")
-                        Text("Import .ecproj / .aep")
+                        Text("استيراد .ecproj / .aep")
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -337,7 +334,7 @@ struct ProjectsHomeView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .foregroundStyle(Color.accentColor)
-                        Text("Try Demo")
+                        Text("المشروع التجريبي")
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.85))
@@ -356,7 +353,7 @@ struct NewProjectSheet: View {
     @EnvironmentObject private var engine: EffectCraftEngine
     @Environment(\.dismiss) private var dismiss
 
-    @State private var projectName: String = "My Project"
+    @State private var projectName: String = "مشروعي"
     @State private var selectedPresetIndex: Int = 0
     @State private var durationSeconds: Double = 10.0
     @State private var frameRate: Double = 30.0
@@ -367,11 +364,11 @@ struct NewProjectSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Project Name") {
-                    TextField("Enter project name...", text: $projectName)
+                Section("اسم المشروع") {
+                    TextField("اكتب اسم المشروع...", text: $projectName)
                 }
 
-                Section("Canvas Size & Aspect Ratio") {
+                Section("المقاس ونسبة العرض") {
                     ForEach(Array(CompPreset.presets.enumerated()), id: \.offset) { idx, preset in
                         Button {
                             selectedPresetIndex = idx
@@ -400,23 +397,23 @@ struct NewProjectSheet: View {
                     }
                 }
 
-                Section("Timeline Settings") {
-                    Picker("Frame Rate", selection: $frameRate) {
-                        Text("24 fps").tag(24.0)
-                        Text("30 fps").tag(30.0)
-                        Text("60 fps").tag(60.0)
+                Section("إعدادات التايملاين") {
+                    Picker("معدل الفريمات", selection: $frameRate) {
+                        Text("24 فريم").tag(24.0)
+                        Text("30 فريم").tag(30.0)
+                        Text("60 فريم").tag(60.0)
                     }
                     .pickerStyle(.segmented)
 
                     HStack {
-                        Text("Duration: \(Int(durationSeconds))s")
+                        Text("المدة: \(Int(durationSeconds)) ثانية")
                             .font(.subheadline)
                         Slider(value: $durationSeconds, in: 3...120, step: 1)
                             .tint(Color.accentColor)
                     }
                 }
 
-                Section("Background Color") {
+                Section("لون الخلفية") {
                     HStack(spacing: 10) {
                         ForEach(bgSwatches, id: \.self) { hex in
                             Circle()
@@ -434,14 +431,14 @@ struct NewProjectSheet: View {
                     .padding(.vertical, 4)
                 }
             }
-            .navigationTitle("New Project")
+            .navigationTitle("مشروع جديد")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("إلغاء") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
+                    Button("إنشاء") {
                         let preset = CompPreset.presets[selectedPresetIndex]
                         Task {
                             await engine.createNewProject(

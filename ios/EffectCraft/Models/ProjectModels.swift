@@ -404,9 +404,9 @@ struct RenderProgressInfo: Decodable {
 // MARK: - Studio Presets & Formats
 
 enum PreviewResolution: String, CaseIterable, Identifiable {
-    case quarter = "Quarter"
-    case half = "Half"
-    case full = "Full"
+    case quarter = "ربع الدقة (1/4)"
+    case half = "نصف الدقة (1/2)"
+    case full = "دقة كاملة (Full)"
 
     var id: String { rawValue }
 
@@ -422,7 +422,7 @@ enum PreviewResolution: String, CaseIterable, Identifiable {
         switch self {
         case .quarter: return "1/4"
         case .half: return "1/2"
-        case .full: return "Full"
+        case .full: return "كامل"
         }
     }
 }
@@ -438,11 +438,11 @@ struct CompPreset: Identifiable {
     let icon: String
 
     static let presets: [CompPreset] = [
-        CompPreset(name: "Reels / TikTok", subtitle: "1080 × 1920 · 30 fps · 9:16", width: 1080, height: 1920, fps: 30, duration: 10, icon: "iphone"),
-        CompPreset(name: "Full HD 1080p", subtitle: "1920 × 1080 · 30 fps · 16:9", width: 1920, height: 1080, fps: 30, duration: 10, icon: "tv"),
-        CompPreset(name: "4K Ultra HD", subtitle: "3840 × 2160 · 60 fps · 16:9", width: 3840, height: 2160, fps: 60, duration: 10, icon: "4k.tv"),
-        CompPreset(name: "Instagram Square", subtitle: "1080 × 1080 · 30 fps · 1:1", width: 1080, height: 1080, fps: 30, duration: 8, icon: "square"),
-        CompPreset(name: "Cinema 24fps", subtitle: "1920 × 1080 · 24 fps · Film", width: 1920, height: 1080, fps: 24, duration: 15, icon: "film"),
+        CompPreset(name: "ريلز / تيك توك (9:16)", subtitle: "1080 × 1920 · 30 فريم · عمودي", width: 1080, height: 1920, fps: 30, duration: 10, icon: "iphone"),
+        CompPreset(name: "فيديو يوتيوب HD (16:9)", subtitle: "1920 × 1080 · 30 فريم · أفقي", width: 1920, height: 1080, fps: 30, duration: 10, icon: "tv"),
+        CompPreset(name: "فيديو 4K فائق الدقة", subtitle: "3840 × 2160 · 60 فريم · 16:9", width: 3840, height: 2160, fps: 60, duration: 10, icon: "4k.tv"),
+        CompPreset(name: "انستغرام مربع (1:1)", subtitle: "1080 × 1080 · 30 فريم · مربع", width: 1080, height: 1080, fps: 30, duration: 8, icon: "square"),
+        CompPreset(name: "سينمائي 24 فريم", subtitle: "1920 × 1080 · 24 فريم · Film", width: 1920, height: 1080, fps: 24, duration: 15, icon: "film"),
     ]
 }
 
@@ -460,14 +460,14 @@ enum ExportFormatOption: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .h264: return "H.264 Video (.mp4)"
-        case .hevc: return "HEVC / H.265 (.mp4)"
-        case .av1: return "AV1 Video (.mp4)"
-        case .prores: return "Apple ProRes (.mov)"
-        case .webm: return "WebM VP9 (.webm)"
-        case .gif: return "Animated GIF (.gif)"
-        case .png: return "PNG Image Sequence"
-        case .lottie: return "Lottie Animation (.json)"
+        case .h264: return "فيديو H.264 (.mp4)"
+        case .hevc: return "فيديو HEVC / H.265 (.mp4)"
+        case .av1: return "فيديو AV1 (.mp4)"
+        case .prores: return "أبل ProRes (.mov)"
+        case .webm: return "فيديو WebM VP9 (.webm)"
+        case .gif: return "صورة متحركة GIF (.gif)"
+        case .png: return "تسلسل صور PNG"
+        case .lottie: return "حركة Lottie (.json)"
         }
     }
 
@@ -510,6 +510,28 @@ enum StudioBlendMode: String, CaseIterable, Identifiable {
     case luminosity = "Luminosity"
 
     var id: String { rawValue }
+
+    var arabicName: String {
+        switch self {
+        case .normal: return "عادي (Normal)"
+        case .multiply: return "تغميق/ضرب (Multiply)"
+        case .screen: return "تفتيح/شاشة (Screen)"
+        case .overlay: return "تراكب (Overlay)"
+        case .add: return "إضافة/توهج (Add)"
+        case .darken: return "تعتيم (Darken)"
+        case .lighten: return "إضاءة (Lighten)"
+        case .colorDodge: return "تفتيح لوني (Color Dodge)"
+        case .colorBurn: return "حرق لوني (Color Burn)"
+        case .softLight: return "ضوء ناعم (Soft Light)"
+        case .hardLight: return "ضوء قوي (Hard Light)"
+        case .difference: return "فرق (Difference)"
+        case .exclusion: return "استبعاد (Exclusion)"
+        case .hue: return "درجة اللون (Hue)"
+        case .saturation: return "التشبع (Saturation)"
+        case .color: return "اللون (Color)"
+        case .luminosity: return "السطوع (Luminosity)"
+        }
+    }
 }
 
 // MARK: - Saved Local Projects

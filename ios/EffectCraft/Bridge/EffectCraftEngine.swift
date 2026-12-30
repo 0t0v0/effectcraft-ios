@@ -373,7 +373,7 @@ final class EffectCraftEngine: ObservableObject {
             if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
                 await selectLayer(id: first.id)
             }
-            statusMessage = "Demo project loaded"
+            statusMessage = "تم تحميل المشروع التجريبي"
         }
     }
 
@@ -398,7 +398,7 @@ final class EffectCraftEngine: ObservableObject {
     ) async {
         stopPlayback()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseName = trimmed.isEmpty ? "Untitled Project" : trimmed
+        let baseName = trimmed.isEmpty ? "مشروع جديد" : trimmed
         let sanitized = baseName
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
@@ -424,7 +424,7 @@ final class EffectCraftEngine: ObservableObject {
             isStudioOpen = true
             saveThumbnail(for: projectURL)
             refreshSavedProjects()
-            statusMessage = "Created \(baseName)"
+            statusMessage = "تم إنشاء \(baseName)"
         }
     }
 
@@ -447,13 +447,13 @@ final class EffectCraftEngine: ObservableObject {
             params["direction"] = "rtl"
         }
         if await execute("layer.newText", params: params, refresh: true) {
-            statusMessage = "Added text layer"
+            statusMessage = "تمت إضافة طبقة نص"
         }
     }
 
     func addSolidLayer(name: String, colorHex: String) async {
         if await execute("layer.newSolid", params: ["name": name, "color": colorHex], refresh: true) {
-            statusMessage = "Added solid layer"
+            statusMessage = "تمت إضافة خلفية لونية"
         }
     }
 
@@ -466,24 +466,32 @@ final class EffectCraftEngine: ObservableObject {
             "strokeWidth": strokeWidth,
         ]
         if await execute("layer.newShape", params: params, refresh: true) {
-            statusMessage = "Added \(kind) shape"
+            statusMessage = "تمت إضافة طبقة شكل"
         }
     }
 
-    func addNullLayer() async {
-        _ = await execute("layer.newNull", params: [:], refresh: true)
+    func addNullLayer(name: String = "نول Null") async {
+        if await execute("layer.newNull", params: ["name": name], refresh: true) {
+            statusMessage = "تمت إضافة كائن نول (Null) — اربط الطبقات به من الخصائص"
+        }
     }
 
-    func addAdjustmentLayer() async {
-        _ = await execute("layer.newAdjustment", params: [:], refresh: true)
+    func addAdjustmentLayer(name: String = "طبقة تعديل FX") async {
+        if await execute("layer.newAdjustment", params: ["name": name], refresh: true) {
+            statusMessage = "تمت إضافة طبقة تعديل — أي تأثير عليها يطبّق على ما تحتها"
+        }
     }
 
     func addCameraLayer() async {
-        _ = await execute("layer.newCamera", params: [:], refresh: true)
+        if await execute("layer.newCamera", params: [:], refresh: true) {
+            statusMessage = "تمت إضافة كاميرا 3D"
+        }
     }
 
     func addLightLayer() async {
-        _ = await execute("layer.newLight", params: [:], refresh: true)
+        if await execute("layer.newLight", params: [:], refresh: true) {
+            statusMessage = "تمت إضافة إضاءة 3D"
+        }
     }
 
     func selectLayer(id: UInt64) async {
@@ -491,12 +499,47 @@ final class EffectCraftEngine: ObservableObject {
         await refreshSnapshot()
     }
 
+    func setLayerParent(layerId: UInt64, parentId: UInt64?) async {
+        var params: [String: Any] = ["layers": [layerId]]
+        if let parentId {
+            params["parent"] = parentId
+        } else {
+            params["parent"] = NSNull()
+        }
+        if await execute("layer.setParent", params: params, refresh: true) {
+            statusMessage = parentId == nil ? "تم فك ربط الطبقة" : "تم ربط الطبقة بنجاح (Parent)"
+        }
+    }
+
+    func parentAllOtherLayers(to parentId: UInt64) async {
+        guard let layers = activeComp?.layers else { return }
+        let childIds = layers
+            .filter { $0.id != parentId && !$0.switches.lock && $0.parent == nil }
+            .map(\.id)
+        guard !childIds.isEmpty else {
+            statusMessage = "لا توجد طبقات غير مربوطة لربطها بهذا الـ Null"
+            return
+        }
+        if await execute("layer.setParent", params: ["layers": childIds, "parent": parentId], refresh: true) {
+            statusMessage = "تم ربط \(childIds.count) طبقة بالـ Null بنجاح"
+        }
+    }
+
+    func moveLayerOrder(layerId: UInt64, up: Bool) async {
+        let dir = up ? "forward" : "backward"
+        _ = await execute("layer.arrange", params: ["layers": [layerId], "to": dir], refresh: true)
+    }
+
     func deleteSelectedLayers() async {
-        _ = await execute("edit.delete", params: [:], refresh: true)
+        if await execute("edit.delete", params: [:], refresh: true) {
+            statusMessage = "تم حذف الطبقة"
+        }
     }
 
     func duplicateSelectedLayers() async {
-        _ = await execute("edit.duplicate", params: [:], refresh: true)
+        if await execute("edit.duplicate", params: [:], refresh: true) {
+            statusMessage = "تم تكرار الطبقة"
+        }
     }
 
     func toggleLayerSwitch(layerId: UInt64, switchName: String) async {
@@ -512,7 +555,9 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func setTextContent(layerId: UInt64, text: String) async {
-        _ = await execute("layer.setText", params: ["layer": layerId, "text": text], refresh: true)
+        if await execute("layer.setText", params: ["layer": layerId, "text": text], refresh: true) {
+            statusMessage = "تم تحديث النص"
+        }
     }
 
     func moveLayerPosition(deltaX: Double, deltaY: Double, merge: Bool = true) async {
@@ -530,21 +575,25 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func resetLayerTransform(layerId: UInt64) async {
-        _ = await execute("layer.transform", params: ["layer": layerId, "op": "reset"], refresh: true)
+        if await execute("layer.transform", params: ["layer": layerId, "op": "reset"], refresh: true) {
+            statusMessage = "تمت إعادة ضبط التحويلات"
+        }
     }
 
-    func applyEffect(_ idOrName: String) async {
+    func applyEffect(_ idOrName: String, displayName: String? = nil) async {
         guard selectedLayerId != nil else {
-            errorMessage = "Select a layer before applying an effect"
+            errorMessage = "اختر طبقة أولاً (أو أضف طبقة تعديل FX) لتطبيق التأثير"
             return
         }
         if await execute("effect.apply", params: ["effect": idOrName], refresh: true) {
-            statusMessage = "Applied \(idOrName)"
+            statusMessage = "تم تطبيق تأثير \(displayName ?? idOrName)"
         }
     }
 
     func removeEffect(layerId: UInt64, effectUid: UInt64) async {
-        _ = await execute("effect.remove", params: ["layer": layerId, "effect": effectUid], refresh: true)
+        if await execute("effect.remove", params: ["layer": layerId, "effect": effectUid], refresh: true) {
+            statusMessage = "تم حذف التأثير"
+        }
     }
 
     func toggleEffect(layerId: UInt64, effectUid: UInt64) async {
@@ -566,23 +615,87 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func togglePropertyAnimation(layerId: UInt64, path: String) async {
-        _ = await execute("prop.toggleAnimation", params: ["layer": layerId, "path": path], refresh: true)
+        if await execute("prop.toggleAnimation", params: ["layer": layerId, "path": path], refresh: true) {
+            statusMessage = "تم تبديل تفعيل الكي فريم"
+        }
     }
 
     func toggleKeyframe(layerId: UInt64, path: String) async {
-        _ = await execute("prop.toggleKey", params: ["layer": layerId, "path": path], refresh: true)
+        if await execute("prop.toggleKey", params: ["layer": layerId, "path": path], refresh: true) {
+            statusMessage = "تم تحديث الكي فريم عند الوقت الحالي"
+        }
+    }
+
+    /// Smart After Effects keyframe button: enables animation & drops keyframe 1 if not animated,
+    /// or toggles a keyframe at the current time if already animated.
+    func smartToggleKeyframe(layerId: UInt64, node: PropNode) async {
+        if node.isAnimated {
+            await toggleKeyframe(layerId: layerId, path: node.path)
+        } else {
+            if await execute("prop.toggleAnimation", params: ["layer": layerId, "path": node.path], refresh: true) {
+                statusMessage = "تمت إضافة أول كي فريم لـ \(node.name)"
+            }
+        }
+    }
+
+    func jumpToKeyframe(layer: LayerInfo, prop: PropNode, forward: Bool) async {
+        let keyCompTimes = (prop.keys ?? []).map { layer.start + $0.time * layer.stretch }.sorted()
+        guard !keyCompTimes.isEmpty else { return }
+        let eps = 0.015
+        if forward {
+            if let next = keyCompTimes.first(where: { $0 > currentTime + eps }) {
+                await seek(to: next)
+            } else if let first = keyCompTimes.first {
+                await seek(to: first)
+            }
+        } else {
+            if let prev = keyCompTimes.last(where: { $0 < currentTime - eps }) {
+                await seek(to: prev)
+            } else if let last = keyCompTimes.last {
+                await seek(to: last)
+            }
+        }
+    }
+
+    func applyInterpolation(layerId: UInt64, path: String, mode: String) async {
+        _ = await execute("prop.select", params: ["layer": layerId, "path": path, "selectKeys": true], refresh: false)
+        switch mode {
+        case "both", "in", "out":
+            if await execute("keys.easyEase", params: ["which": mode], refresh: true) {
+                statusMessage = "تم تطبيق حركة ناعمة (Easy Ease)"
+            }
+        case "linear":
+            if await execute("keys.interpolation", params: ["interpolation": "linear"], refresh: true) {
+                statusMessage = "تم تحويل الكي فريم إلى خطي (Linear)"
+            }
+        case "hold":
+            if await execute("keys.interpolation", params: ["interpolation": "hold"], refresh: true) {
+                statusMessage = "تم تحويل الكي فريم إلى تثبيت (Hold)"
+            }
+        default:
+            break
+        }
     }
 
     func setExpression(layerId: UInt64, path: String, expression: String) async {
-        _ = await execute(
+        if await execute(
             "prop.setExpression",
             params: ["layer": layerId, "path": path, "expression": expression, "enabled": !expression.isEmpty],
             refresh: true
-        )
+        ) {
+            statusMessage = expression.isEmpty ? "تم حذف التعبير البرمجي" : "تم تطبيق التعبير البرمجي"
+        }
     }
 
     func applyEasyEase(which: String = "both") async {
-        _ = await execute("keys.easyEase", params: ["which": which], refresh: true)
+        if let lid = selectedLayerId,
+           let tree = snapshot?.selectedLayerTree,
+           let animated = tree.properties.flattenedLeaves().first(where: \.isAnimated)
+        {
+            await applyInterpolation(layerId: lid, path: animated.path, mode: which)
+        } else {
+            _ = await execute("keys.easyEase", params: ["which": which], refresh: true)
+        }
     }
 
     func undo() async {
@@ -680,10 +793,10 @@ final class EffectCraftEngine: ObservableObject {
             if await execute("file.saveAs", params: ["path": url.path], refresh: false) {
                 saveThumbnail(for: url)
                 refreshSavedProjects()
-                statusMessage = "Saved \(url.deletingPathExtension().lastPathComponent)"
+                statusMessage = "تم حفظ \(url.deletingPathExtension().lastPathComponent)"
             }
         } else {
-            let fallback = activeComp?.name ?? "My Project"
+            let fallback = activeComp?.name ?? "مشروعي"
             _ = await saveProject(named: fallback)
         }
     }
@@ -711,7 +824,7 @@ final class EffectCraftEngine: ObservableObject {
             await refreshSnapshot()
         }
         refreshSavedProjects()
-        statusMessage = "Deleted \(project.name)"
+        statusMessage = "تم حذف \(project.name)"
     }
 
     func deleteCurrentProject() async {
@@ -727,7 +840,7 @@ final class EffectCraftEngine: ObservableObject {
         _ = await execute("file.newProject", params: [:], refresh: false)
         await refreshSnapshot()
         refreshSavedProjects()
-        statusMessage = "Project deleted"
+        statusMessage = "تم حذف المشروع"
     }
 
     func renameSavedProject(_ project: SavedProject, newName: String) {
@@ -749,14 +862,14 @@ final class EffectCraftEngine: ObservableObject {
                 currentProjectURL = dest
             }
             refreshSavedProjects()
-            statusMessage = "Renamed to \(sanitized)"
+            statusMessage = "تمت إعادة التسمية إلى \(sanitized)"
         } catch {
-            errorMessage = "Rename failed: \(error.localizedDescription)"
+            errorMessage = "فشلت إعادة التسمية: \(error.localizedDescription)"
         }
     }
 
     func duplicateSavedProject(_ project: SavedProject) {
-        let dest = uniqueProjectURL(baseName: "\(project.name) Copy")
+        let dest = uniqueProjectURL(baseName: "\(project.name) نسخة")
         let fm = FileManager.default
         do {
             try fm.copyItem(at: project.url, to: dest)
@@ -766,9 +879,9 @@ final class EffectCraftEngine: ObservableObject {
                 try? fm.copyItem(at: oldThumb, to: newThumb)
             }
             refreshSavedProjects()
-            statusMessage = "Duplicated \(project.name)"
+            statusMessage = "تم تكرار \(project.name)"
         } catch {
-            errorMessage = "Duplicate failed: \(error.localizedDescription)"
+            errorMessage = "فشل التكرار: \(error.localizedDescription)"
         }
     }
 
@@ -790,14 +903,14 @@ final class EffectCraftEngine: ObservableObject {
 
     func saveProject(named filename: String) async -> URL? {
         let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = trimmed.isEmpty ? "MyProject" : trimmed
+        let base = trimmed.isEmpty ? "مشروعي" : trimmed
         let clean = base.hasSuffix(".ecproj") ? base : "\(base).ecproj"
         let url = projectsDirectory().appendingPathComponent(clean)
         if await execute("file.saveAs", params: ["path": url.path], refresh: true) {
             currentProjectURL = url
             saveThumbnail(for: url)
             refreshSavedProjects()
-            statusMessage = "Saved \(clean)"
+            statusMessage = "تم حفظ \(clean)"
             return url
         }
         return nil
@@ -811,7 +924,7 @@ final class EffectCraftEngine: ObservableObject {
         let isProjectFile = ext == "ecproj" || ext == "ecprojx"
         let localCopy = copyIntoSandbox(url: url, folder: isProjectFile ? projectsDirectory() : mediaDirectory())
         guard let localCopy else {
-            errorMessage = "Could not access selected file"
+            errorMessage = "تعذّر الوصول إلى الملف المختار"
             return
         }
 
@@ -822,29 +935,29 @@ final class EffectCraftEngine: ObservableObject {
                 isStudioOpen = true
                 saveThumbnail(for: localCopy)
                 refreshSavedProjects()
-                statusMessage = "Opened \(localCopy.lastPathComponent)"
+                statusMessage = "تم فتح \(localCopy.lastPathComponent)"
             }
         case "lottie", "json":
             if await execute("file.importLottie", params: ["path": localCopy.path], refresh: true) {
                 isStudioOpen = true
-                statusMessage = "Imported Lottie \(localCopy.lastPathComponent)"
+                statusMessage = "تم استيراد Lottie: \(localCopy.lastPathComponent)"
             }
         case "aep", "aepx":
             if await execute("file.importAep", params: ["path": localCopy.path], refresh: true) {
                 isStudioOpen = true
-                statusMessage = "Imported After Effects project"
+                statusMessage = "تم استيراد مشروع After Effects"
             }
         default:
             if await execute("file.import", params: ["paths": [localCopy.path], "addToComp": true], refresh: true) {
                 isStudioOpen = true
-                statusMessage = "Imported \(localCopy.lastPathComponent)"
+                statusMessage = "تم استيراد \(localCopy.lastPathComponent)"
             }
         }
     }
 
     func importMediaFile(_ localURL: URL) async {
         if await execute("file.import", params: ["paths": [localURL.path], "addToComp": true], refresh: true) {
-            statusMessage = "Added \(localURL.lastPathComponent)"
+            statusMessage = "تمت إضافة \(localURL.lastPathComponent)"
         }
     }
 
@@ -899,24 +1012,24 @@ final class EffectCraftEngine: ObservableObject {
         guard let raw, let data = raw.data(using: .utf8),
               let env = try? JSONDecoder().decode(ECEnvelope<JSONValue>.self, from: data)
         else {
-            errorMessage = "Export failed to communicate with engine"
+            errorMessage = "تعذّر التواصل مع المحرك أثناء التصدير"
             return nil
         }
 
         if !env.ok {
-            errorMessage = env.error ?? "Export failed"
+            errorMessage = env.error ?? "فشل التصدير"
             return nil
         }
 
         lastExportURL = outURL
-        statusMessage = "Exported \(fileName)"
+        statusMessage = "تم التصدير بنجاح: \(fileName)"
         return outURL
     }
 
     func saveExportToPhotos(url: URL, isVideo: Bool) async -> Bool {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            errorMessage = "Photos permission denied"
+            errorMessage = "تم رفض صلاحية حفظ الصور في الآيفون"
             return false
         }
         do {
@@ -927,10 +1040,10 @@ final class EffectCraftEngine: ObservableObject {
                     PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
                 }
             }
-            statusMessage = "Saved to Photos"
+            statusMessage = "تم الحفظ في ألبوم صور الآيفون"
             return true
         } catch {
-            errorMessage = "Failed to save to Photos: \(error.localizedDescription)"
+            errorMessage = "فشل الحفظ في الصور: \(error.localizedDescription)"
             return false
         }
     }

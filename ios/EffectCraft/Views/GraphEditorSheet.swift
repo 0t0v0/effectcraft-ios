@@ -20,15 +20,14 @@ struct GraphEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 if animatedProperties.isEmpty {
                     ContentUnavailableView(
-                        "No Animated Properties",
+                        "لا توجد خصائص بها كي فريم",
                         systemImage: "chart.xyaxis.line",
-                        description: Text("Enable the stopwatch icon on any Transform or Effect property in the Inspector to animate it with keyframes.")
+                        description: Text("افتح تبويب «الخصائص والكي فريم» واضغط زر «+ كي فريم» الذهبي بجانب أي خاصية (في الحركة أو التأثيرات) ثم غيّر الوقت والقيمة.")
                     )
                 } else {
-                    // Animated property selector
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(animatedProperties) { prop in
@@ -48,19 +47,30 @@ struct GraphEditorSheet: View {
                         .padding(.horizontal)
                     }
 
-                    // Value Graph Canvas
-                    if let prop = activeProperty, let keys = prop.keys {
+                    if let prop = activeProperty, let keys = prop.keys, let layerId = engine.selectedLayerId {
                         graphCanvas(keys: keys)
-                            .frame(height: 220)
+                            .environment(\.layoutDirection, .leftToRight)
+                            .frame(height: 210)
                             .padding(.horizontal)
 
-                        // Keyframe list
+                        // أزرار نوع الحركة (جراف إيديتور)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                interpButton("ناعم (Easy Ease)", layerId: layerId, path: prop.path, mode: "both", color: .yellow)
+                                interpButton("دخول ناعم", layerId: layerId, path: prop.path, mode: "in", color: .cyan)
+                                interpButton("خروج ناعم", layerId: layerId, path: prop.path, mode: "out", color: .cyan)
+                                interpButton("خطي (Linear)", layerId: layerId, path: prop.path, mode: "linear", color: .white)
+                                interpButton("تثبيت (Hold)", layerId: layerId, path: prop.path, mode: "hold", color: .orange)
+                            }
+                            .padding(.horizontal)
+                        }
+
                         List(keys) { key in
                             HStack {
                                 Image(systemName: "diamond.fill")
                                     .font(.caption2)
                                     .foregroundStyle(.yellow)
-                                Text(String(format: "%.2fs", key.time))
+                                Text(String(format: "%.2f ثانية", key.time))
                                     .font(.system(.caption, design: .monospaced).weight(.semibold))
                                 Spacer()
                                 Text("\(key.inInterp) / \(key.outInterp)")
@@ -69,37 +79,30 @@ struct GraphEditorSheet: View {
                             }
                         }
                         .listStyle(.insetGrouped)
-
-                        // Easing toolbar
-                        HStack(spacing: 10) {
-                            easeButton("Easy Ease", which: "both")
-                            easeButton("Ease In", which: "in")
-                            easeButton("Ease Out", which: "out")
-                        }
-                        .padding(.horizontal)
-                        .padding(.bottom, 8)
                     }
                 }
             }
-            .navigationTitle("Graph Editor")
+            .padding(.top, 8)
+            .navigationTitle("منحنيات الكي فريم (Graph)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("تم") { dismiss() }
                 }
             }
         }
     }
 
-    private func easeButton(_ label: String, which: String) -> some View {
+    private func interpButton(_ label: String, layerId: UInt64, path: String, mode: String, color: Color) -> some View {
         Button {
-            Task { await engine.applyEasyEase(which: which) }
+            Task { await engine.applyInterpolation(layerId: layerId, path: path, mode: mode) }
         } label: {
             Text(label)
-                .font(.caption.weight(.bold))
-                .frame(maxWidth: .infinity)
+                .font(.caption2.weight(.bold))
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+                .background(color.opacity(0.18), in: Capsule())
+                .overlay(Capsule().stroke(color.opacity(0.55), lineWidth: 1))
                 .foregroundStyle(.white)
         }
     }
@@ -127,7 +130,6 @@ struct GraphEditorSheet: View {
             let w = size.width - pad * 2
             let h = size.height - pad * 2
 
-            // Grid lines
             for i in 0...4 {
                 let y = pad + h * CGFloat(i) / 4
                 var line = Path()
@@ -155,8 +157,8 @@ struct GraphEditorSheet: View {
             ctx.stroke(curve, with: .color(Color.accentColor), lineWidth: 2.5)
 
             for pt in mapped {
-                let diamond = CGRect(x: pt.x - 4, y: pt.y - 4, width: 8, height: 8)
-                ctx.fill(Path(ellipseIn: diamond), with: .color(.yellow))
+                let dot = CGRect(x: pt.x - 4.5, y: pt.y - 4.5, width: 9, height: 9)
+                ctx.fill(Path(ellipseIn: dot), with: .color(.yellow))
             }
         }
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
