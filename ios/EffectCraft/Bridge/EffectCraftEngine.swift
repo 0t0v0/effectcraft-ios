@@ -9,6 +9,10 @@ import UIKit
 final class EffectCraftEngine: ObservableObject {
     // MARK: - Published Studio State
 
+    @Published var isStudioOpen: Bool = false
+    @Published var currentProjectURL: URL?
+    @Published private(set) var savedProjects: [SavedProject] = []
+
     @Published private(set) var snapshot: StudioSnapshot?
     @Published private(set) var currentFrame: CGImage?
     @Published var currentTime: Double = 0.0
@@ -113,27 +117,9 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     private func loadInitialWorkspace() async {
-        // Open EffectCraft's built-in animated demo composition so the user lands immediately
-        // in a live, renderable motion graphics project.
-        let ok = await execute("file.openDemoProject", params: [:])
-        if !ok {
-            _ = await execute(
-                "comp.new",
-                params: [
-                    "name": "iPhone Reel",
-                    "width": 1080,
-                    "height": 1920,
-                    "frameRate": 30,
-                    "duration": 10.0,
-                    "background": "#0e1018",
-                ]
-            )
-        }
+        refreshSavedProjects()
         await loadEffectsCatalog()
-        await refreshSnapshotAndRender()
-        if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
-            await selectLayer(id: first.id)
-        }
+        await refreshSnapshot()
     }
 
     // MARK: - Low-Level FFI Helpers
@@ -382,6 +368,8 @@ final class EffectCraftEngine: ObservableObject {
     func openDemoProject() async {
         stopPlayback()
         if await execute("file.openDemoProject", params: [:], refresh: true) {
+            currentProjectURL = nil
+            isStudioOpen = true
             if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
                 await selectLayer(id: first.id)
             }
@@ -390,23 +378,53 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func newComposition(preset: CompPreset, name: String? = nil, backgroundHex: String = "#0e1018") async {
+        await createNewProject(
+            name: name ?? preset.name,
+            width: preset.width,
+            height: preset.height,
+            fps: preset.fps,
+            duration: preset.duration,
+            backgroundHex: backgroundHex
+        )
+    }
+
+    func createNewProject(
+        name: String,
+        width: Int,
+        height: Int,
+        fps: Double,
+        duration: Double,
+        backgroundHex: String = "#0e1018"
+    ) async {
         stopPlayback()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = trimmed.isEmpty ? "Untitled Project" : trimmed
+        let sanitized = baseName
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let projectURL = uniqueProjectURL(baseName: sanitized)
+
         _ = await execute("file.newProject", params: [:], refresh: false)
         let ok = await execute(
             "comp.new",
             params: [
-                "name": name ?? preset.name,
-                "width": preset.width,
-                "height": preset.height,
-                "frameRate": preset.fps,
-                "duration": preset.duration,
+                "name": baseName,
+                "width": width,
+                "height": height,
+                "frameRate": fps,
+                "duration": duration,
                 "background": backgroundHex,
                 "open": true,
             ],
             refresh: true
         )
         if ok {
-            statusMessage = "Created \(preset.name)"
+            _ = await execute("file.saveAs", params: ["path": projectURL.path], refresh: false)
+            currentProjectURL = projectURL
+            isStudioOpen = true
+            saveThumbnail(for: projectURL)
+            refreshSavedProjects()
+            statusMessage = "Created \(baseName)"
         }
     }
 
@@ -585,6 +603,175 @@ final class EffectCraftEngine: ObservableObject {
         return dir
     }
 
+    private func thumbnailsDirectory() -> URL {
+        let dir = projectsDirectory().appendingPathComponent(".thumbnails", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func thumbnailURL(for projectURL: URL) -> URL {
+        let base = projectURL.deletingPathExtension().lastPathComponent
+        return thumbnailsDirectory().appendingPathComponent("\(base).png")
+    }
+
+    private func uniqueProjectURL(baseName: String) -> URL {
+        let fm = FileManager.default
+        let dir = projectsDirectory()
+        var candidate = dir.appendingPathComponent("\(baseName).ecproj")
+        var suffix = 2
+        while fm.fileExists(atPath: candidate.path) {
+            candidate = dir.appendingPathComponent("\(baseName) \(suffix).ecproj")
+            suffix += 1
+        }
+        return candidate
+    }
+
+    func refreshSavedProjects() {
+        let fm = FileManager.default
+        let dir = projectsDirectory()
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+            savedProjects = []
+            return
+        }
+
+        let items: [SavedProject] = urls.compactMap { url in
+            let ext = url.pathExtension.lowercased()
+            guard ext == "ecproj" || ext == "ecprojx" else { return nil }
+            let vals = try? url.resourceValues(forKeys: Set(keys))
+            let modified = vals?.contentModificationDate ?? Date.distantPast
+            let size = Int64(vals?.fileSize ?? 0)
+            let thumb = thumbnailURL(for: url)
+            let hasThumb = fm.fileExists(atPath: thumb.path)
+            return SavedProject(
+                url: url,
+                name: url.deletingPathExtension().lastPathComponent,
+                modifiedAt: modified,
+                fileSizeBytes: size,
+                thumbnailURL: hasThumb ? thumb : nil
+            )
+        }
+        savedProjects = items.sorted { $0.modifiedAt > $1.modifiedAt }
+    }
+
+    private func saveThumbnail(for projectURL: URL) {
+        guard let cg = currentFrame else { return }
+        let uiImage = UIImage(cgImage: cg)
+        if let png = uiImage.pngData() {
+            try? png.write(to: thumbnailURL(for: projectURL), options: .atomic)
+        }
+    }
+
+    func openSavedProject(_ project: SavedProject) async {
+        stopPlayback()
+        if await execute("file.open", params: ["path": project.url.path], refresh: true) {
+            currentProjectURL = project.url
+            isStudioOpen = true
+            if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
+                await selectLayer(id: first.id)
+            }
+            saveThumbnail(for: project.url)
+            refreshSavedProjects()
+        }
+    }
+
+    func saveCurrentProject() async {
+        if let url = currentProjectURL {
+            if await execute("file.saveAs", params: ["path": url.path], refresh: false) {
+                saveThumbnail(for: url)
+                refreshSavedProjects()
+                statusMessage = "Saved \(url.deletingPathExtension().lastPathComponent)"
+            }
+        } else {
+            let fallback = activeComp?.name ?? "My Project"
+            _ = await saveProject(named: fallback)
+        }
+    }
+
+    func closeProjectToHome() async {
+        stopPlayback()
+        if let url = currentProjectURL {
+            _ = await execute("file.saveAs", params: ["path": url.path], refresh: false)
+            saveThumbnail(for: url)
+        }
+        isStudioOpen = false
+        refreshSavedProjects()
+    }
+
+    func deleteSavedProject(_ project: SavedProject) async {
+        let fm = FileManager.default
+        try? fm.removeItem(at: project.url)
+        try? fm.removeItem(at: thumbnailURL(for: project.url))
+        if currentProjectURL == project.url {
+            stopPlayback()
+            currentProjectURL = nil
+            currentFrame = nil
+            isStudioOpen = false
+            _ = await execute("file.newProject", params: [:], refresh: false)
+            await refreshSnapshot()
+        }
+        refreshSavedProjects()
+        statusMessage = "Deleted \(project.name)"
+    }
+
+    func deleteCurrentProject() async {
+        if let url = currentProjectURL {
+            let fm = FileManager.default
+            try? fm.removeItem(at: url)
+            try? fm.removeItem(at: thumbnailURL(for: url))
+        }
+        stopPlayback()
+        currentProjectURL = nil
+        currentFrame = nil
+        isStudioOpen = false
+        _ = await execute("file.newProject", params: [:], refresh: false)
+        await refreshSnapshot()
+        refreshSavedProjects()
+        statusMessage = "Project deleted"
+    }
+
+    func renameSavedProject(_ project: SavedProject, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let sanitized = trimmed
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let dest = uniqueProjectURL(baseName: sanitized)
+        let fm = FileManager.default
+        do {
+            try fm.moveItem(at: project.url, to: dest)
+            let oldThumb = thumbnailURL(for: project.url)
+            let newThumb = thumbnailURL(for: dest)
+            if fm.fileExists(atPath: oldThumb.path) {
+                try? fm.moveItem(at: oldThumb, to: newThumb)
+            }
+            if currentProjectURL == project.url {
+                currentProjectURL = dest
+            }
+            refreshSavedProjects()
+            statusMessage = "Renamed to \(sanitized)"
+        } catch {
+            errorMessage = "Rename failed: \(error.localizedDescription)"
+        }
+    }
+
+    func duplicateSavedProject(_ project: SavedProject) {
+        let dest = uniqueProjectURL(baseName: "\(project.name) Copy")
+        let fm = FileManager.default
+        do {
+            try fm.copyItem(at: project.url, to: dest)
+            let oldThumb = thumbnailURL(for: project.url)
+            let newThumb = thumbnailURL(for: dest)
+            if fm.fileExists(atPath: oldThumb.path) {
+                try? fm.copyItem(at: oldThumb, to: newThumb)
+            }
+            refreshSavedProjects()
+            statusMessage = "Duplicated \(project.name)"
+        } catch {
+            errorMessage = "Duplicate failed: \(error.localizedDescription)"
+        }
+    }
+
     func exportsDirectory() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -602,9 +789,14 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func saveProject(named filename: String) async -> URL? {
-        let clean = filename.hasSuffix(".ecproj") ? filename : "\(filename).ecproj"
+        let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.isEmpty ? "MyProject" : trimmed
+        let clean = base.hasSuffix(".ecproj") ? base : "\(base).ecproj"
         let url = projectsDirectory().appendingPathComponent(clean)
         if await execute("file.saveAs", params: ["path": url.path], refresh: true) {
+            currentProjectURL = url
+            saveThumbnail(for: url)
+            refreshSavedProjects()
             statusMessage = "Saved \(clean)"
             return url
         }
@@ -616,7 +808,8 @@ final class EffectCraftEngine: ObservableObject {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         let ext = url.pathExtension.lowercased()
-        let localCopy = copyIntoSandbox(url: url, folder: ext == "ecproj" ? projectsDirectory() : mediaDirectory())
+        let isProjectFile = ext == "ecproj" || ext == "ecprojx"
+        let localCopy = copyIntoSandbox(url: url, folder: isProjectFile ? projectsDirectory() : mediaDirectory())
         guard let localCopy else {
             errorMessage = "Could not access selected file"
             return
@@ -625,18 +818,25 @@ final class EffectCraftEngine: ObservableObject {
         switch ext {
         case "ecproj", "ecprojx":
             if await execute("file.open", params: ["path": localCopy.path], refresh: true) {
+                currentProjectURL = localCopy
+                isStudioOpen = true
+                saveThumbnail(for: localCopy)
+                refreshSavedProjects()
                 statusMessage = "Opened \(localCopy.lastPathComponent)"
             }
         case "lottie", "json":
             if await execute("file.importLottie", params: ["path": localCopy.path], refresh: true) {
+                isStudioOpen = true
                 statusMessage = "Imported Lottie \(localCopy.lastPathComponent)"
             }
         case "aep", "aepx":
             if await execute("file.importAep", params: ["path": localCopy.path], refresh: true) {
+                isStudioOpen = true
                 statusMessage = "Imported After Effects project"
             }
         default:
             if await execute("file.import", params: ["paths": [localCopy.path], "addToComp": true], refresh: true) {
+                isStudioOpen = true
                 statusMessage = "Imported \(localCopy.lastPathComponent)"
             }
         }

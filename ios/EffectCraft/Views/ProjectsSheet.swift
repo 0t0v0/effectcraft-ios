@@ -69,11 +69,20 @@ struct ProjectsSheet: View {
                     }
                 }
 
-                // Save / Open / Demo
-                Section("Project Files (.ecproj / .aep / .lottie)") {
+                // Save / Delete / Open / Demo
+                Section("Current Project") {
+                    Button {
+                        Task {
+                            await engine.saveCurrentProject()
+                            dismiss()
+                        }
+                    } label: {
+                        Label("Save Project", systemImage: "square.and.arrow.down")
+                    }
+
                     HStack {
-                        TextField("Project name", text: $projectFileName)
-                        Button("Save") {
+                        TextField("Save As name...", text: $projectFileName)
+                        Button("Save As") {
                             Task {
                                 _ = await engine.saveProject(named: projectFileName)
                             }
@@ -82,6 +91,26 @@ struct ProjectsSheet: View {
                         .controlSize(.small)
                     }
 
+                    Button {
+                        Task {
+                            dismiss()
+                            await engine.closeProjectToHome()
+                        }
+                    } label: {
+                        Label("Back to My Projects", systemImage: "folder.fill")
+                    }
+
+                    Button(role: .destructive) {
+                        Task {
+                            dismiss()
+                            await engine.deleteCurrentProject()
+                        }
+                    } label: {
+                        Label("Delete Current Project", systemImage: "trash")
+                    }
+                }
+
+                Section("Import Files (.ecproj / .aep / .lottie)") {
                     Button {
                         showOpenPicker = true
                     } label: {
@@ -94,7 +123,7 @@ struct ProjectsSheet: View {
                             dismiss()
                         }
                     } label: {
-                        Label("Open Built-in Animated Demo Project", systemImage: "sparkles.tv")
+                        Label("Try Built-in Animated Demo", systemImage: "sparkles.tv")
                     }
                 }
 

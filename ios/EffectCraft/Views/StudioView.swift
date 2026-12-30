@@ -98,16 +98,28 @@ struct StudioView: View {
     // MARK: - Top Studio Bar
 
     private var topToolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            // Back to My Projects (auto-saves current project)
+            Button {
+                Task { await engine.closeProjectToHome() }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Color.white.opacity(0.09), in: Circle())
+            }
+
             Button {
                 showProjects = true
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.fill")
-                        .font(.subheadline)
-                    Text(engine.activeComp?.name ?? "EffectCraft")
+                HStack(spacing: 5) {
+                    Text(engine.currentProjectURL?.deletingPathExtension().lastPathComponent ?? engine.activeComp?.name ?? "EffectCraft")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.6))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)

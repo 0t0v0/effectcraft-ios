@@ -511,3 +511,20 @@ enum StudioBlendMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
+
+// MARK: - Saved Local Projects
+
+struct SavedProject: Identifiable, Hashable {
+    let url: URL
+    let name: String
+    let modifiedAt: Date
+    let fileSizeBytes: Int64
+    let thumbnailURL: URL?
+
+    var id: URL { url }
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: fileSizeBytes, countStyle: .file)
+    }
+}
+
