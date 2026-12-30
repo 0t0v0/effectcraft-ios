@@ -7,6 +7,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS runner image"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-26
+          - macos-15
 
 permissions:
   contents: write
@@ -38,8 +49,8 @@ jobs:
         run: cargo test -- --nocapture
 
   build-ipa:
-    name: Build iPhone .ipa (Apple Silicon macOS)
-    runs-on: macos-15
+    name: Build iPhone .ipa (macOS)
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
