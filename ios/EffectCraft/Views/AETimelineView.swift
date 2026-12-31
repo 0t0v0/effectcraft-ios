@@ -10,12 +10,21 @@ struct AETimelineView: View {
     @State private var expandedLayerIds: Set<UInt64> = []
     @State private var layerSearch: String = ""
 
-    private let layerRowHeight: CGFloat = 28
+    // Rename layer alert
+    @State private var layerToRename: LayerInfo?
+    @State private var renameDraft: String = ""
+
+    // Direct clip drag / trim handle state
+    @State private var dragBaseIn: Double?
+    @State private var dragBaseOut: Double?
+    @State private var lastSlideDelta: Double = 0
+
+    private let layerRowHeight: CGFloat = 30
     private let propRowHeight: CGFloat = 25
 
     var body: some View {
         GeometryReader { geo in
-            let leftTableWidth = max(290, min(geo.size.width * 0.50, 440))
+            let leftTableWidth = max(295, min(geo.size.width * 0.48, 435))
 
             VStack(spacing: 0) {
                 timelineTopBar
@@ -44,6 +53,25 @@ struct AETimelineView: View {
             }
             .background(AETheme.panel)
         }
+        .alert(
+            "إعادة تسمية الطبقة",
+            isPresented: Binding(
+                get: { layerToRename != nil },
+                set: { if !$0 { layerToRename = nil } }
+            )
+        ) {
+            TextField("اسم الطبقة الجديد", text: $renameDraft)
+            Button("إلغاء", role: .cancel) { layerToRename = nil }
+            Button("حفظ") {
+                if let l = layerToRename {
+                    let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        Task { await engine.renameLayer(layerId: l.id, name: trimmed) }
+                    }
+                }
+                layerToRename = nil
+            }
+        }
     }
 
     // MARK: - Unified Synchronized AE Timeline Body
@@ -60,8 +88,13 @@ struct AETimelineView: View {
         let totalRowsHeight = rows.reduce(CGFloat(0)) { acc, row in
             acc + (row.isLayer ? layerRowHeight : propRowHeight) + 1
         }
-        let headerHeight: CGFloat = 28
+        let headerHeight: CGFloat = 30
         let ctiX = CGFloat(min(max(0, engine.currentTime), duration)) * pixelsPerSecond
+
+        let waStart = comp.workArea.count >= 2 ? max(0, min(comp.workArea[0], duration)) : 0
+        let waEnd = comp.workArea.count >= 2 ? max(waStart, min(comp.workArea[1], duration)) : duration
+        let waX = CGFloat(waStart) * pixelsPerSecond
+        let waW = max(6, CGFloat(waEnd - waStart) * pixelsPerSecond)
 
         return ScrollView(.vertical, showsIndicators: true) {
             HStack(alignment: .top, spacing: 0) {
@@ -100,7 +133,7 @@ struct AETimelineView: View {
                     .fill(AETheme.border)
                     .frame(width: 2)
 
-                // RIGHT SIDE: Horizontally Scrollable Ruler + Green Bar + Layer Bars + Keyframe Diamonds + CTI
+                // RIGHT SIDE: Horizontally Scrollable Ruler + Work Area Bar + Green RAM Bar + Draggable Layer Bars + Keyframe Diamonds + CTI
                 ScrollView(.horizontal, showsIndicators: true) {
                     ZStack(alignment: .topLeading) {
                         LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -124,11 +157,25 @@ struct AETimelineView: View {
                                 ZStack(alignment: .topLeading) {
                                     VStack(spacing: 0) {
                                         aeTimeRuler(duration: duration, width: trackWidth)
-                                            .frame(width: trackWidth, height: 24)
+                                            .frame(width: trackWidth, height: 21)
                                             .background(AETheme.header)
+
+                                        // Work Area Highlight Bar ([ B ... N ])
+                                        ZStack(alignment: .leading) {
+                                            Rectangle()
+                                                .fill(Color.black.opacity(0.45))
+                                                .frame(width: trackWidth, height: 5)
+                                            RoundedRectangle(cornerRadius: 1.5)
+                                                .fill(AETheme.blue.opacity(0.75))
+                                                .frame(width: waW, height: 5)
+                                                .offset(x: waX)
+                                        }
+
+                                        // Iconic AE Green RAM Preview Bar
                                         Rectangle()
                                             .fill(AETheme.greenBar)
-                                            .frame(width: trackWidth, height: 4)
+                                            .frame(width: trackWidth, height: 3)
+
                                         Divider().overlay(AETheme.border)
                                     }
                                     .contentShape(Rectangle())
@@ -159,49 +206,228 @@ struct AETimelineView: View {
         }
     }
 
-    // MARK: - Top Timeline Bar (After Effects Style)
+    // MARK: - Top Timeline Bar (Complete Editing Controls: Cut, Split, Trim, Delete Part, Speed, Transform, Mask, Layer)
 
     private var timelineTopBar: some View {
-        HStack(spacing: 8) {
-            // Comp tab badge
-            HStack(spacing: 4) {
-                Image(systemName: "film.stack")
-                    .font(.system(size: 10))
-                    .foregroundStyle(AETheme.blue)
-                Text(engine.activeComp?.name ?? "المشهد")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(AETheme.textPrimary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(AETheme.panel, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(alignment: .top) {
-                Rectangle().fill(AETheme.blue).frame(height: 2)
-            }
+        let hasSel = engine.selectedLayerId != nil
 
+        return HStack(spacing: 6) {
             // AE Blue Timecode + FPS
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Text(formattedTimecode)
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(AETheme.blue)
                 if let fps = engine.activeComp?.frameRate {
-                    Text(String(format: "(%.0f fps)", fps))
-                        .font(.system(size: 9, design: .monospaced))
+                    Text(String(format: "%.0ff", fps))
+                        .font(.system(size: 8.5, design: .monospaced))
                         .foregroundStyle(AETheme.textSecondary)
                 }
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 4))
+            .padding(.vertical, 3)
+            .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
 
-            // Quick AE Timeline action buttons
+            // Complete Horizontally Scrollable Editing Buttons Bar
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
+                    // 1) PRIMARY CUT / SPLIT / TRIM / DELETE PART BUTTONS (Always prominent!)
+                    aeMiniButton("تقطيع", icon: "scissors", tint: hasSel ? AETheme.blue : .gray) {
+                        Task { await engine.splitSelectedLayer() }
+                    }
+
+                    aeMiniButton("قص قبل", icon: "arrow.right.to.line", tint: hasSel ? .orange : .gray) {
+                        Task { await engine.trimInToPlayhead() }
+                    }
+
+                    aeMiniButton("قص بعد", icon: "arrow.left.to.line", tint: hasSel ? .orange : .gray) {
+                        Task { await engine.trimOutToPlayhead() }
+                    }
+
+                    // Delete Middle Part / Work Area Cut Menu (Lift & Extract!)
+                    Menu {
+                        Section("تحديد الجزء المراد حذفه [ بداية .. نهاية ]") {
+                            Button {
+                                Task { await engine.setWorkAreaStart() }
+                            } label: {
+                                Label("تحديد بداية الجزء [ عند المؤشر (B)", systemImage: "chevron.right.to.line")
+                            }
+                            Button {
+                                Task { await engine.setWorkAreaEnd() }
+                            } label: {
+                                Label("تحديد نهاية الجزء ] عند المؤشر (N)", systemImage: "chevron.left.to.line")
+                            }
+                        }
+                        Section("حذف الجزء المحدد") {
+                            Button(role: .destructive) {
+                                Task { await engine.extractWorkArea(selectedOnly: true) }
+                            } label: {
+                                Label("حذف الجزء وضم الفيديو (Extract)", systemImage: "scissors.badge.ellipsis")
+                            }
+                            Button(role: .destructive) {
+                                Task { await engine.liftWorkArea(selectedOnly: true) }
+                            } label: {
+                                Label("حذف الجزء مع ترك فراغ (Lift)", systemImage: "rectangle.split.3x1")
+                            }
+                            Button(role: .destructive) {
+                                Task { await engine.extractWorkArea(selectedOnly: false) }
+                            } label: {
+                                Label("حذف الجزء من كل الطبقات وضمها", systemImage: "timeline.selection")
+                            }
+                        }
+                        Section("قص المشهد") {
+                            Button {
+                                Task { await engine.trimCompToWorkArea() }
+                            } label: {
+                                Label("قص طول المشهد على المنطقة المحددة", systemImage: "crop")
+                            }
+                        }
+                    } label: {
+                        aeMiniMenuLabel("حذف جزء", icon: "rectangle.split.3x1", tint: .red)
+                    }
+
+                    // Delete Layer button (now fixed via edit.clear!)
+                    aeMiniButton("حذف", icon: "trash", tint: hasSel ? .red : .gray) {
+                        Task { await engine.deleteSelectedLayers() }
+                    }
+
+                    Divider().frame(height: 16).overlay(AETheme.hairline)
+
+                    // 2) SPEED & TIME MENU
+                    Menu {
+                        Section("سرعة التشغيل (Speed)") {
+                            Button("سريع جداً 4× (25%)") { Task { await engine.setLayerStretch(percent: 25) } }
+                            Button("سريع 2× (50%)") { Task { await engine.setLayerStretch(percent: 50) } }
+                            Button("سريع 1.5× (67%)") { Task { await engine.setLayerStretch(percent: 66.67) } }
+                            Button("سرعة عادية 1× (100%)") { Task { await engine.setLayerStretch(percent: 100) } }
+                            Button("بطيء 0.5× (200%)") { Task { await engine.setLayerStretch(percent: 200) } }
+                            Button("بطيء جداً 0.25× (400%)") { Task { await engine.setLayerStretch(percent: 400) } }
+                        }
+                        Section("أدوات الزمن (Time)") {
+                            Button { Task { await engine.reverseLayerTime() } } label: {
+                                Label("عكس الفيديو (Reverse)", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            Button { Task { await engine.freezeLayerFrame() } } label: {
+                                Label("تجميد اللقطة (Freeze Frame)", systemImage: "snowflake")
+                            }
+                            Button { Task { await engine.enableTimeRemap() } } label: {
+                                Label("تغيير السرعة بالكي فريم (Time Remap)", systemImage: "gauge.with.needle")
+                            }
+                        }
+                        Section("تحريك توقيت الطبقة") {
+                            Button { Task { await engine.moveLayerInToPlayhead() } } label: {
+                                Label("سحب بداية الطبقة للمؤشر", systemImage: "arrow.right.to.line.compact")
+                            }
+                            Button { Task { await engine.moveLayerOutToPlayhead() } } label: {
+                                Label("سحب نهاية الطبقة للمؤشر", systemImage: "arrow.left.to.line.compact")
+                            }
+                            Button { Task { await engine.nudgeLayerFrames(-1) } } label: {
+                                Label("إزاحة فريم للخلف", systemImage: "chevron.backward")
+                            }
+                            Button { Task { await engine.nudgeLayerFrames(1) } } label: {
+                                Label("إزاحة فريم للأمام", systemImage: "chevron.forward")
+                            }
+                        }
+                    } label: {
+                        aeMiniMenuLabel("السرعة", icon: "speedometer", tint: .cyan)
+                    }
+
+                    // 3) TRANSFORM & MASK QUICK MENU
+                    Menu {
+                        Section("محاذاة وقلب سريع") {
+                            Button { Task { await engine.applyLayerTransformOp("center", message: "تم توسيط الطبقة") } } label: {
+                                Label("توسيط بالمشهد (Center)", systemImage: "align.horizontal.center")
+                            }
+                            Button { Task { await engine.applyLayerTransformOp("fit", message: "تم ملء الشاشة") } } label: {
+                                Label("ملء الشاشة (Fit to Comp)", systemImage: "arrow.up.left.and.arrow.down.right")
+                            }
+                            Button { Task { await engine.applyLayerTransformOp("flipH", message: "تم القلب الأفقي") } } label: {
+                                Label("قلب أفقي (Flip H)", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                            }
+                            Button { Task { await engine.applyLayerTransformOp("flipV", message: "تم القلب العمودي") } } label: {
+                                Label("قلب عمودي (Flip V)", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down")
+                            }
+                            Button { Task { await engine.applyLayerTransformOp("reset", message: "تمت إعادة الضبط") } } label: {
+                                Label("إعادة ضبط التحويلات", systemImage: "arrow.counterclockwise")
+                            }
+                        }
+                        Section("الماسك (Mask)") {
+                            Button { Task { await engine.addLayerMask(shape: "rect", label: "ماسك مستطيل") } } label: {
+                                Label("إضافة ماسك مستطيل", systemImage: "rectangle.dashed")
+                            }
+                            Button { Task { await engine.addLayerMask(shape: "ellipse", label: "ماسك دائري") } } label: {
+                                Label("إضافة ماسك دائري", systemImage: "circle.dashed")
+                            }
+                            Button { Task { await engine.addLayerMask(shape: "star", label: "ماسك نجمة") } } label: {
+                                Label("إضافة ماسك نجمة", systemImage: "star")
+                            }
+                            Button { Task { await engine.invertLayerMask() } } label: {
+                                Label("عكس الماسك (Invert)", systemImage: "circle.lefthalf.filled")
+                            }
+                            Button(role: .destructive) { Task { await engine.removeAllMasks() } } label: {
+                                Label("حذف كل الماسكات", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        aeMiniMenuLabel("تحويل/ماسك", icon: "crop.rotate", tint: .mint)
+                    }
+
+                    // 4) CLIPBOARD, PRE-COMP, MARKERS, RENAME MENU
+                    Menu {
+                        Section("الحافظة") {
+                            Button { Task { await engine.copySelectedLayers() } } label: { Label("نسخ الطبقة (Copy)", systemImage: "doc.on.doc") }
+                            Button { Task { await engine.cutSelectedLayers() } } label: { Label("قص الطبقة (Cut)", systemImage: "scissors") }
+                            Button { Task { await engine.pasteClipboard() } } label: { Label("لصق (Paste)", systemImage: "doc.on.clipboard") }
+                            Button { Task { await engine.duplicateSelectedLayers() } } label: { Label("تكرار الطبقة (Duplicate)", systemImage: "plus.square.on.square") }
+                        }
+                        Section("تنظيم الطبقة") {
+                            if let sel = engine.selectedLayer {
+                                Button {
+                                    renameDraft = sel.name
+                                    layerToRename = sel
+                                } label: {
+                                    Label("إعادة تسمية الطبقة", systemImage: "pencil")
+                                }
+                            }
+                            Button { Task { await engine.precomposeSelectedLayer() } } label: {
+                                Label("تجميع في مشهد (Pre-compose)", systemImage: "square.stack.3d.up")
+                            }
+                            Button { Task { await engine.unprecomposeSelectedLayer() } } label: {
+                                Label("فك التجميع (Un-precompose)", systemImage: "square.stack.3d.down.right")
+                            }
+                            Button { Task { await engine.addMarker(onLayer: true) } } label: {
+                                Label("إضافة علامة (Marker)", systemImage: "bookmark.fill")
+                            }
+                        }
+                        Section("الترتيب والتحديد") {
+                            if let selId = engine.selectedLayerId {
+                                Button { Task { await engine.moveLayerOrder(layerId: selId, up: true) } } label: { Label("رفع الطبقة للأعلى", systemImage: "arrow.up") }
+                                Button { Task { await engine.moveLayerOrder(layerId: selId, up: false) } } label: { Label("إنزال الطبقة للأسفل", systemImage: "arrow.down") }
+                            }
+                            Button { Task { await engine.selectAllLayers() } } label: { Label("تحديد كل الطبقات", systemImage: "checklist") }
+                        }
+                    } label: {
+                        aeMiniMenuLabel("المزيد", icon: "ellipsis.circle", tint: .white)
+                    }
+
+                    Divider().frame(height: 16).overlay(AETheme.hairline)
+
+                    // 5) DUPLICATE / LAYER REORDER / KEYFRAME & CREATION TOOLS
+                    if let selId = engine.selectedLayerId {
+                        aeSquareIcon("plus.square.on.square") {
+                            Task { await engine.duplicateSelectedLayers() }
+                        }
+                        aeSquareIcon("arrow.up") {
+                            Task { await engine.moveLayerOrder(layerId: selId, up: true) }
+                        }
+                        aeSquareIcon("arrow.down") {
+                            Task { await engine.moveLayerOrder(layerId: selId, up: false) }
+                        }
+                    }
+
                     aeMiniButton("المنحنيات", icon: "chart.xyaxis.line", tint: AETheme.keyYellow) {
                         onOpenGraphEditor()
                     }
-                    aeMiniButton("+ نول Null", icon: "viewfinder", tint: .purple) {
+                    aeMiniButton("+ نول", icon: "viewfinder", tint: .purple) {
                         Task { await engine.addNullLayer() }
                     }
                     aeMiniButton("+ تعديل FX", icon: "circle.lefthalf.filled", tint: .orange) {
@@ -213,63 +439,19 @@ struct AETimelineView: View {
                     aeMiniButton("+ طبقة", icon: "plus", tint: AETheme.blue) {
                         onOpenAddLayer()
                     }
-
-                    if let selId = engine.selectedLayerId {
-                        Button {
-                            Task { await engine.moveLayerOrder(layerId: selId, up: true) }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(AETheme.textPrimary)
-                                .frame(width: 22, height: 22)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
-                        }
-
-                        Button {
-                            Task { await engine.moveLayerOrder(layerId: selId, up: false) }
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(AETheme.textPrimary)
-                                .frame(width: 22, height: 22)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
-                        }
-
-                        Button {
-                            Task { await engine.duplicateSelectedLayers() }
-                        } label: {
-                            Image(systemName: "plus.square.on.square")
-                                .font(.system(size: 10))
-                                .foregroundStyle(AETheme.textPrimary)
-                                .frame(width: 22, height: 22)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
-                        }
-
-                        Button(role: .destructive) {
-                            Task { await engine.deleteSelectedLayers() }
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.red.opacity(0.95))
-                                .frame(width: 22, height: 22)
-                                .background(Color.red.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
-                        }
-                    }
                 }
             }
 
-            Spacer(minLength: 4)
-
             // Timeline zoom slider
-            HStack(spacing: 3) {
+            HStack(spacing: 2) {
                 Image(systemName: "minus.magnifyingglass")
-                    .font(.system(size: 9))
+                    .font(.system(size: 8.5))
                     .foregroundStyle(AETheme.textSecondary)
-                Slider(value: $pixelsPerSecond, in: 22...160)
-                    .frame(width: 64)
+                Slider(value: $pixelsPerSecond, in: 22...180)
+                    .frame(width: 56)
                     .tint(AETheme.blue)
                 Image(systemName: "plus.magnifyingglass")
-                    .font(.system(size: 9))
+                    .font(.system(size: 8.5))
                     .foregroundStyle(AETheme.textSecondary)
             }
             .environment(\.layoutDirection, .leftToRight)
@@ -281,44 +463,62 @@ struct AETimelineView: View {
 
     private func aeMiniButton(_ title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .bold))
-                Text(title)
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(tint.opacity(0.55), lineWidth: 0.7))
+            aeMiniMenuLabel(title, icon: icon, tint: tint)
         }
     }
 
-    // MARK: - Left Table Column Header (Matches AE CC Columns!)
+    private func aeMiniMenuLabel(_ title: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .bold))
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(tint.opacity(0.55), lineWidth: 0.7))
+    }
+
+    private func aeSquareIcon(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(AETheme.textPrimary)
+                .frame(width: 22, height: 22)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+        }
+    }
+
+    // MARK: - Left Table Column Header (Matches AE CC Columns: Video · Audio · Solo · Lock · # · Name · Mode · Parent)
 
     private var leftColumnHeader: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Image(systemName: "eye")
-                .font(.system(size: 9))
-                .frame(width: 18)
+                .font(.system(size: 8.5))
+                .frame(width: 16)
+            Image(systemName: "speaker.wave.2")
+                .font(.system(size: 8.5))
+                .frame(width: 16)
             Image(systemName: "smallcircle.filled.circle")
-                .font(.system(size: 9))
-                .frame(width: 16)
+                .font(.system(size: 8.5))
+                .frame(width: 14)
             Image(systemName: "lock")
-                .font(.system(size: 9))
-                .frame(width: 16)
-            Spacer().frame(width: 25)
+                .font(.system(size: 8.5))
+                .frame(width: 14)
+            Spacer().frame(width: 23)
             Text("#")
                 .frame(width: 14)
             Text("اسم الطبقة")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("الدمج")
-                .frame(width: 62, alignment: .leading)
+                .frame(width: 56, alignment: .leading)
             Text("الربط")
-                .frame(width: 74, alignment: .leading)
+                .frame(width: 68, alignment: .leading)
         }
-        .font(.system(size: 9.5, weight: .bold))
+        .font(.system(size: 9, weight: .bold))
         .foregroundStyle(AETheme.textSecondary)
         .padding(.horizontal, 6)
     }
@@ -341,15 +541,25 @@ struct AETimelineView: View {
             return a.index < b.index
         }
 
-        return HStack(spacing: 4) {
+        return HStack(spacing: 3) {
             // Eye (Video)
             Button {
                 Task { await engine.toggleLayerSwitch(layerId: layer.id, switchName: "video") }
             } label: {
                 Image(systemName: layer.switches.video ? "eye.fill" : "eye.slash")
-                    .font(.system(size: 10))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(layer.switches.video ? AETheme.textPrimary : .white.opacity(0.22))
-                    .frame(width: 18, height: 22)
+                    .frame(width: 16, height: 22)
+            }
+
+            // Speaker (Audio Mute/Unmute)
+            Button {
+                Task { await engine.toggleLayerSwitch(layerId: layer.id, switchName: "audio") }
+            } label: {
+                Image(systemName: layer.switches.audio ? "speaker.wave.2.fill" : "speaker.slash")
+                    .font(.system(size: 9))
+                    .foregroundStyle(layer.switches.audio ? AETheme.textPrimary.opacity(0.85) : .white.opacity(0.22))
+                    .frame(width: 16, height: 22)
             }
 
             // Solo
@@ -358,8 +568,8 @@ struct AETimelineView: View {
             } label: {
                 Circle()
                     .fill(layer.switches.solo ? AETheme.blue : Color.white.opacity(0.15))
-                    .frame(width: 7, height: 7)
-                    .frame(width: 16, height: 22)
+                    .frame(width: 6.5, height: 6.5)
+                    .frame(width: 14, height: 22)
             }
 
             // Lock
@@ -367,9 +577,9 @@ struct AETimelineView: View {
                 Task { await engine.toggleLayerSwitch(layerId: layer.id, switchName: "lock") }
             } label: {
                 Image(systemName: layer.switches.lock ? "lock.fill" : "lock.open")
-                    .font(.system(size: 9))
+                    .font(.system(size: 8.5))
                     .foregroundStyle(layer.switches.lock ? .orange : .white.opacity(0.22))
-                    .frame(width: 16, height: 22)
+                    .frame(width: 14, height: 22)
             }
 
             // Twirl open arrow (▸ / ▾) to reveal Transform & Keyframe properties right in the Timeline!
@@ -384,7 +594,7 @@ struct AETimelineView: View {
                 }
             } label: {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.left")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(isExpanded ? AETheme.blue : AETheme.textSecondary)
                     .frame(width: 14, height: 22)
             }
@@ -392,19 +602,19 @@ struct AETimelineView: View {
             // Color label + index + icon + name
             RoundedRectangle(cornerRadius: 2)
                 .fill(layer.accentColor)
-                .frame(width: 7, height: 14)
+                .frame(width: 6, height: 14)
 
             Text("\(layer.index)")
-                .font(.system(size: 9.5, design: .monospaced))
+                .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(AETheme.textSecondary)
                 .frame(width: 14)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: layer.systemIcon)
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 9))
                     .foregroundStyle(layer.accentColor)
                 Text(layer.name)
-                    .font(.system(size: 11, weight: isSelected ? .bold : .medium))
+                    .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
                     .foregroundStyle(AETheme.textPrimary)
                     .lineLimit(1)
             }
@@ -414,7 +624,7 @@ struct AETimelineView: View {
                 Task { await engine.selectLayer(id: layer.id) }
             }
 
-            // Mode column (Normal ▾)
+            // Mode column
             Menu {
                 ForEach(StudioBlendMode.allCases) { mode in
                     Button(mode.arabicName) {
@@ -424,16 +634,16 @@ struct AETimelineView: View {
             } label: {
                 HStack(spacing: 2) {
                     Text(layer.blendMode)
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 9))
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 7))
+                        .font(.system(size: 6.5))
                 }
                 .foregroundStyle(AETheme.textPrimary.opacity(0.85))
-                .frame(width: 62, alignment: .leading)
+                .frame(width: 56, alignment: .leading)
             }
 
-            // Parent / Null column (None ▾ / 🔗 Null 1)
+            // Parent / Null column
             Menu {
                 Button("بدون ربط (None)") {
                     Task { await engine.setLayerParent(layerId: layer.id, parentId: nil) }
@@ -450,20 +660,72 @@ struct AETimelineView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     Image(systemName: "link")
-                        .font(.system(size: 8.5))
+                        .font(.system(size: 8))
                         .foregroundStyle(parentName != nil ? .purple : AETheme.textSecondary)
                     Text(parentName ?? "بدون")
-                        .font(.system(size: 9.5, weight: parentName != nil ? .bold : .regular))
+                        .font(.system(size: 9, weight: parentName != nil ? .bold : .regular))
                         .foregroundStyle(parentName != nil ? .purple : AETheme.textSecondary)
                         .lineLimit(1)
                 }
-                .frame(width: 74, alignment: .leading)
+                .frame(width: 68, alignment: .leading)
             }
         }
         .padding(.horizontal, 6)
         .background(isSelected ? AETheme.selection : (rowIndex.isMultiple(of: 2) ? AETheme.panel : AETheme.rowAlt))
+        .contextMenu {
+            Button {
+                Task {
+                    await engine.selectLayer(id: layer.id)
+                    await engine.splitSelectedLayer()
+                }
+            } label: { Label("تقطيع عند المؤشر ✂️", systemImage: "scissors") }
+
+            Button {
+                Task {
+                    await engine.selectLayer(id: layer.id)
+                    await engine.trimInToPlayhead()
+                }
+            } label: { Label("قص وحذف قبل المؤشر", systemImage: "arrow.right.to.line") }
+
+            Button {
+                Task {
+                    await engine.selectLayer(id: layer.id)
+                    await engine.trimOutToPlayhead()
+                }
+            } label: { Label("قص وحذف بعد المؤشر", systemImage: "arrow.left.to.line") }
+
+            Divider()
+
+            Button {
+                renameDraft = layer.name
+                layerToRename = layer
+            } label: { Label("إعادة تسمية", systemImage: "pencil") }
+
+            Button {
+                Task {
+                    await engine.selectLayer(id: layer.id)
+                    await engine.duplicateSelectedLayers()
+                }
+            } label: { Label("تكرار الطبقة", systemImage: "plus.square.on.square") }
+
+            Button {
+                Task {
+                    await engine.selectLayer(id: layer.id)
+                    await engine.precomposeSelectedLayer()
+                }
+            } label: { Label("تجميع (Pre-compose)", systemImage: "square.stack.3d.up") }
+
+            Divider()
+
+            Button(role: .destructive) {
+                Task {
+                    await engine.selectLayer(id: layer.id)
+                    await engine.deleteSelectedLayers()
+                }
+            } label: { Label("حذف الطبقة", systemImage: "trash") }
+        }
     }
 
     // MARK: - Twirled-Open AE Property Row (Left Table: Stopwatch + Keyframe + Blue Scrubbable Values!)
@@ -473,9 +735,9 @@ struct AETimelineView: View {
         let compH = Double(engine.activeComp?.height ?? 1920)
 
         return HStack(spacing: 5) {
-            Spacer().frame(width: 24)
+            Spacer().frame(width: 22)
 
-            // Stopwatch / Keyframe diamond toggle (exact AE workflow!)
+            // Stopwatch / Keyframe diamond toggle
             Button {
                 Task { await engine.smartToggleKeyframe(layerId: layer.id, node: prop) }
             } label: {
@@ -535,7 +797,6 @@ struct AETimelineView: View {
                 .environment(\.layoutDirection, .leftToRight)
             }
 
-            // Easy Ease quick button when animated
             if prop.isAnimated {
                 Button {
                     Task { await engine.applyInterpolation(layerId: layer.id, path: prop.path, mode: "both") }
@@ -553,26 +814,129 @@ struct AETimelineView: View {
         .background(Color.black.opacity(0.24))
     }
 
-    // MARK: - Right Side: AE Layer Duration Bar & Per-Property Keyframe Track
+    // MARK: - Right Side: Draggable & Trimmable AE Layer Duration Bar & Per-Property Keyframe Track
 
     private func aeLayerTrackBar(layer: LayerInfo, rowIndex: Int, duration: Double, width: CGFloat) -> some View {
         let isSelected = engine.selectedLayerId == layer.id
         let startX = CGFloat(max(0, layer.inPoint)) * pixelsPerSecond
         let endX = CGFloat(min(duration, max(layer.inPoint + 0.05, layer.outPoint))) * pixelsPerSecond
-        let barW = max(12, endX - startX)
+        let barW = max(24, endX - startX)
+        let handleW: CGFloat = isSelected ? min(13, barW * 0.28) : 0
 
         return ZStack(alignment: .leading) {
             Rectangle()
-                .fill(isSelected ? AETheme.selection.opacity(0.35) : (rowIndex.isMultiple(of: 2) ? AETheme.panelDark : Color(red: 0.12, green: 0.12, blue: 0.13)))
+                .fill(isSelected ? AETheme.selection.opacity(0.32) : (rowIndex.isMultiple(of: 2) ? AETheme.panelDark : Color(red: 0.12, green: 0.12, blue: 0.13)))
 
-            RoundedRectangle(cornerRadius: 2)
-                .fill(layer.accentColor.opacity(layer.switches.video ? 0.58 : 0.18))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 2)
-                        .stroke(isSelected ? Color.white.opacity(0.8) : Color.black.opacity(0.5), lineWidth: 1)
+            // Main Layer Bar with Direct Slide + Left/Right Trim Handles
+            HStack(spacing: 0) {
+                // LEFT TRIM HANDLE (Drag to trim In Point!)
+                if isSelected {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color.white.opacity(0.92))
+                        Rectangle()
+                            .fill(Color.black.opacity(0.55))
+                            .frame(width: 1.5, height: 10)
+                    }
+                    .frame(width: handleW, height: 20)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { value in
+                                if dragBaseIn == nil { dragBaseIn = layer.inPoint }
+                                let base = dragBaseIn ?? layer.inPoint
+                                let deltaSec = Double(value.translation.width / pixelsPerSecond)
+                                let newIn = max(0, min(layer.outPoint - 0.05, base + deltaSec))
+                                Task {
+                                    await engine.setLayerTimingRange(
+                                        layerId: layer.id,
+                                        inPoint: newIn,
+                                        mergeKey: "ios-trim-in-\(layer.id)"
+                                    )
+                                }
+                            }
+                            .onEnded { _ in
+                                dragBaseIn = nil
+                            }
+                    )
+                }
+
+                // CLIP BODY (Tap to select, Drag to slide layer timing!)
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(layer.accentColor.opacity(layer.switches.video ? 0.62 : 0.20))
+
+                    Text(layer.name)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .padding(.horizontal, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: 20)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    Task { await engine.selectLayer(id: layer.id) }
+                }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            let totalDelta = Double(value.translation.width / pixelsPerSecond)
+                            let stepDelta = totalDelta - lastSlideDelta
+                            if abs(stepDelta) >= 0.02 {
+                                lastSlideDelta = totalDelta
+                                Task {
+                                    await engine.setLayerTimingRange(
+                                        layerId: layer.id,
+                                        delta: stepDelta,
+                                        mergeKey: "ios-slide-\(layer.id)"
+                                    )
+                                }
+                            }
+                        }
+                        .onEnded { _ in
+                            lastSlideDelta = 0
+                        }
                 )
-                .frame(width: barW, height: 18)
-                .offset(x: startX)
+
+                // RIGHT TRIM HANDLE (Drag to trim Out Point!)
+                if isSelected {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color.white.opacity(0.92))
+                        Rectangle()
+                            .fill(Color.black.opacity(0.55))
+                            .frame(width: 1.5, height: 10)
+                    }
+                    .frame(width: handleW, height: 20)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { value in
+                                if dragBaseOut == nil { dragBaseOut = layer.outPoint }
+                                let base = dragBaseOut ?? layer.outPoint
+                                let deltaSec = Double(value.translation.width / pixelsPerSecond)
+                                let newOut = max(layer.inPoint + 0.05, min(duration, base + deltaSec))
+                                Task {
+                                    await engine.setLayerTimingRange(
+                                        layerId: layer.id,
+                                        outPoint: newOut,
+                                        mergeKey: "ios-trim-out-\(layer.id)"
+                                    )
+                                }
+                            }
+                            .onEnded { _ in
+                                dragBaseOut = nil
+                            }
+                    )
+                }
+            }
+            .frame(width: barW, height: 20)
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(isSelected ? Color.white.opacity(0.92) : Color.black.opacity(0.5), lineWidth: isSelected ? 1.2 : 0.8)
+            )
+            .offset(x: startX)
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -587,7 +951,7 @@ struct AETimelineView: View {
                 .fill(Color.black.opacity(0.20))
 
             ForEach(keys) { key in
-                let compTime = layer.start + key.time * layer.stretch
+                let compTime = layer.start + key.time * (layer.stretch / 100.0)
                 let kx = CGFloat(min(max(0, compTime), duration)) * pixelsPerSecond
                 let isEased = key.inInterp.lowercased().contains("bezier") || key.outInterp.lowercased().contains("bezier")
                 Button {
@@ -639,6 +1003,11 @@ struct AETimelineView: View {
                let tree = selectedTree,
                tree.id == layer.id
             {
+                // Time Remap row if enabled!
+                if let remapNode = tree.properties.find(path: "timeRemap") {
+                    result.append(.property(layer, remapNode, "السرعة (Time Remap)"))
+                }
+
                 let transformSpecs: [([String], String)] = [
                     (["transform/position"], "الموقع (Position)"),
                     (["transform/scale"], "الحجم (Scale)"),
@@ -675,14 +1044,14 @@ struct AETimelineView: View {
             for sec in 0...totalSecs {
                 let x = CGFloat(sec) * pixelsPerSecond
                 var major = Path()
-                major.move(to: CGPoint(x: x, y: size.height - 9))
+                major.move(to: CGPoint(x: x, y: size.height - 8))
                 major.addLine(to: CGPoint(x: x, y: size.height))
                 ctx.stroke(major, with: .color(.white.opacity(0.42)), lineWidth: 1)
 
                 let text = Text(String(format: "%02d:%02ds", sec / 60, sec % 60))
                     .font(.system(size: 8.5, design: .monospaced))
                     .foregroundStyle(AETheme.textSecondary)
-                ctx.draw(text, at: CGPoint(x: x + 17, y: 7))
+                ctx.draw(text, at: CGPoint(x: x + 17, y: 6))
 
                 for sub in 1...3 {
                     let sx = x + pixelsPerSecond * CGFloat(sub) * 0.25
@@ -722,7 +1091,7 @@ struct AETimelineView: View {
             Button {
                 onOpenAddLayer()
             } label: {
-                Label("إضافة طبقة أو نول", systemImage: "plus")
+                Label("إضافة طبقة أو فيديو أو نول", systemImage: "plus")
                     .font(.caption2.weight(.bold))
             }
             .buttonStyle(.borderedProminent)

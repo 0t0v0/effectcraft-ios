@@ -153,6 +153,30 @@ struct StudioView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AETheme.textPrimary)
 
+                    Menu("تحرير") {
+                        Button { Task { await engine.undo() } } label: { Label("تراجع (Undo)", systemImage: "arrow.uturn.backward") }
+                        Button { Task { await engine.redo() } } label: { Label("إعادة (Redo)", systemImage: "arrow.uturn.forward") }
+                        Divider()
+                        Button { Task { await engine.splitSelectedLayer() } } label: { Label("تقطيع الطبقة عند المؤشر ✂️", systemImage: "scissors") }
+                        Button { Task { await engine.trimInToPlayhead() } } label: { Label("قص وحذف قبل المؤشر", systemImage: "arrow.right.to.line") }
+                        Button { Task { await engine.trimOutToPlayhead() } } label: { Label("قص وحذف بعد المؤشر", systemImage: "arrow.left.to.line") }
+                        Divider()
+                        Button { Task { await engine.setWorkAreaStart() } } label: { Label("تحديد بداية الجزء [ (B)", systemImage: "chevron.right.to.line") }
+                        Button { Task { await engine.setWorkAreaEnd() } } label: { Label("تحديد نهاية الجزء ] (N)", systemImage: "chevron.left.to.line") }
+                        Button(role: .destructive) { Task { await engine.extractWorkArea(selectedOnly: true) } } label: { Label("حذف الجزء المحدد وضم الفيديو (Extract)", systemImage: "scissors.badge.ellipsis") }
+                        Button(role: .destructive) { Task { await engine.liftWorkArea(selectedOnly: true) } } label: { Label("حذف الجزء مع ترك فراغ (Lift)", systemImage: "rectangle.split.3x1") }
+                        Divider()
+                        Button { Task { await engine.cutSelectedLayers() } } label: { Label("قص (Cut)", systemImage: "scissors") }
+                        Button { Task { await engine.copySelectedLayers() } } label: { Label("نسخ (Copy)", systemImage: "doc.on.doc") }
+                        Button { Task { await engine.pasteClipboard() } } label: { Label("لصق (Paste)", systemImage: "doc.on.clipboard") }
+                        Button { Task { await engine.duplicateSelectedLayers() } } label: { Label("تكرار (Duplicate)", systemImage: "plus.square.on.square") }
+                        Button { Task { await engine.selectAllLayers() } } label: { Label("تحديد الكل", systemImage: "checklist") }
+                        Divider()
+                        Button(role: .destructive) { Task { await engine.deleteSelectedLayers() } } label: { Label("حذف الطبقة", systemImage: "trash") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
+
                     Menu("طبقة") {
                         Button { Task { await engine.addNullLayer() } } label: { Label("جديد ◂ كائن نول (Null Object)", systemImage: "viewfinder") }
                         Button {
@@ -167,8 +191,42 @@ struct StudioView: View {
                         Button { Task { await engine.addCameraLayer() } } label: { Label("جديد ◂ كاميرا 3D", systemImage: "video") }
                         Button { Task { await engine.addLightLayer() } } label: { Label("جديد ◂ إضاءة 3D", systemImage: "lightbulb") }
                         Divider()
-                        Button { Task { await engine.duplicateSelectedLayers() } } label: { Label("تكرار الطبقة", systemImage: "plus.square.on.square") }
-                        Button(role: .destructive) { Task { await engine.deleteSelectedLayers() } } label: { Label("حذف الطبقة", systemImage: "trash") }
+                        Button { Task { await engine.precomposeSelectedLayer() } } label: { Label("تجميع في مشهد (Pre-compose)", systemImage: "square.stack.3d.up") }
+                        Button { Task { await engine.unprecomposeSelectedLayer() } } label: { Label("فك التجميع (Un-precompose)", systemImage: "square.stack.3d.down.right") }
+                        Button { Task { await engine.addMarker(onLayer: true) } } label: { Label("إضافة علامة (Marker)", systemImage: "bookmark.fill") }
+                        Divider()
+                        Button { Task { await engine.addLayerMask(shape: "rect", label: "ماسك مستطيل") } } label: { Label("ماسك ◂ مستطيل", systemImage: "rectangle.dashed") }
+                        Button { Task { await engine.addLayerMask(shape: "ellipse", label: "ماسك دائري") } } label: { Label("ماسك ◂ دائري", systemImage: "circle.dashed") }
+                        Button { Task { await engine.invertLayerMask() } } label: { Label("ماسك ◂ عكس الماسك", systemImage: "circle.lefthalf.filled") }
+                        Button(role: .destructive) { Task { await engine.removeAllMasks() } } label: { Label("ماسك ◂ حذف الماسكات", systemImage: "trash") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
+
+                    Menu("تحويل") {
+                        Button { Task { await engine.applyLayerTransformOp("center", message: "تم توسيط الطبقة") } } label: { Label("توسيط بالمشهد (Center)", systemImage: "align.horizontal.center") }
+                        Button { Task { await engine.applyLayerTransformOp("fit", message: "تم ملء الشاشة") } } label: { Label("ملء الشاشة (Fit to Comp)", systemImage: "arrow.up.left.and.arrow.down.right") }
+                        Button { Task { await engine.applyLayerTransformOp("fitWidth", message: "تم ملء العرض") } } label: { Label("ملء العرض (Fit Width)", systemImage: "arrow.left.and.right") }
+                        Button { Task { await engine.applyLayerTransformOp("fitHeight", message: "تم ملء الطول") } } label: { Label("ملء الطول (Fit Height)", systemImage: "arrow.up.and.down") }
+                        Divider()
+                        Button { Task { await engine.applyLayerTransformOp("flipH", message: "تم القلب الأفقي") } } label: { Label("قلب أفقي (Flip Horizontal)", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") }
+                        Button { Task { await engine.applyLayerTransformOp("flipV", message: "تم القلب العمودي") } } label: { Label("قلب عمودي (Flip Vertical)", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") }
+                        Divider()
+                        Button { Task { await engine.applyLayerTransformOp("reset", message: "تمت إعادة الضبط") } } label: { Label("إعادة ضبط التحويلات", systemImage: "arrow.counterclockwise") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
+
+                    Menu("زمن") {
+                        Button("سرعة 2× (50%)") { Task { await engine.setLayerStretch(percent: 50) } }
+                        Button("سرعة عادية 1× (100%)") { Task { await engine.setLayerStretch(percent: 100) } }
+                        Button("بطيء 0.5× (200%)") { Task { await engine.setLayerStretch(percent: 200) } }
+                        Divider()
+                        Button { Task { await engine.reverseLayerTime() } } label: { Label("عكس الفيديو (Reverse)", systemImage: "arrow.triangle.2.circlepath") }
+                        Button { Task { await engine.freezeLayerFrame() } } label: { Label("تجميد اللقطة (Freeze Frame)", systemImage: "snowflake") }
+                        Button { Task { await engine.enableTimeRemap() } } label: { Label("تحريك السرعة بالكي فريم (Time Remap)", systemImage: "gauge.with.needle") }
+                        Divider()
+                        Button { Task { await engine.trimCompToWorkArea() } } label: { Label("قص المشهد على منطقة العمل", systemImage: "crop") }
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AETheme.textPrimary)
@@ -197,8 +255,14 @@ struct StudioView: View {
 
                     Divider().frame(height: 16).overlay(AETheme.hairline)
 
-                    // AE Compact Tools Strip
+                    // AE Compact Tools Strip (Cut, Trim, Delete, Add, Null, FX, Undo/Redo)
                     HStack(spacing: 4) {
+                        aeToolIcon("scissors", tint: engine.selectedLayerId != nil ? AETheme.blue : .white.opacity(0.25)) {
+                            Task { await engine.splitSelectedLayer() }
+                        }
+                        aeToolIcon("trash", tint: engine.selectedLayerId != nil ? .red.opacity(0.9) : .white.opacity(0.25)) {
+                            Task { await engine.deleteSelectedLayers() }
+                        }
                         aeToolIcon("textformat", tint: AETheme.textPrimary) { showAddLayer = true }
                         aeToolIcon("viewfinder", tint: .purple) { Task { await engine.addNullLayer() } }
                         aeToolIcon("circle.lefthalf.filled", tint: .orange) {

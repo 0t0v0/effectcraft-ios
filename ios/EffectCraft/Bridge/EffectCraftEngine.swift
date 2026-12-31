@@ -531,7 +531,11 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func deleteSelectedLayers() async {
-        if await execute("edit.delete", params: [:], refresh: true) {
+        var params: [String: Any] = [:]
+        if let lid = selectedLayerId {
+            params["layers"] = [lid]
+        }
+        if await execute("edit.clear", params: params, refresh: true) {
             statusMessage = "تم حذف الطبقة"
         }
     }
@@ -539,6 +543,262 @@ final class EffectCraftEngine: ObservableObject {
     func duplicateSelectedLayers() async {
         if await execute("edit.duplicate", params: [:], refresh: true) {
             statusMessage = "تم تكرار الطبقة"
+        }
+    }
+
+    // MARK: - تقطيع وقص وحذف الأجزاء (Split, Trim, Lift, Extract)
+
+    func splitSelectedLayer() async {
+        guard let layer = selectedLayer else {
+            errorMessage = "اختر طبقة أولاً لتقطيعها"
+            return
+        }
+        guard currentTime > layer.inPoint + 0.01 && currentTime < layer.outPoint - 0.01 else {
+            errorMessage = "حرّك المؤشر الأزرق داخل مدة الطبقة ثم اضغط تقطيع"
+            return
+        }
+        if await execute("edit.splitLayer", params: ["layers": [layer.id]], refresh: true) {
+            statusMessage = "تم تقطيع الطبقة عند المؤشر ✂️"
+        }
+    }
+
+    func trimInToPlayhead() async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لقص بدايتها"
+            return
+        }
+        if await execute("layer.timing", params: ["layers": [lid], "op": "trimInToTime"], refresh: true) {
+            statusMessage = "تم قص وحذف الجزء قبل المؤشر"
+        }
+    }
+
+    func trimOutToPlayhead() async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لقص نهايتها"
+            return
+        }
+        if await execute("layer.timing", params: ["layers": [lid], "op": "trimOutToTime"], refresh: true) {
+            statusMessage = "تم قص وحذف الجزء بعد المؤشر"
+        }
+    }
+
+    func moveLayerInToPlayhead() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("layer.timing", params: ["layers": [lid], "op": "moveInToTime"], refresh: true) {
+            statusMessage = "تم سحب بداية الطبقة إلى المؤشر"
+        }
+    }
+
+    func moveLayerOutToPlayhead() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("layer.timing", params: ["layers": [lid], "op": "moveOutToTime"], refresh: true) {
+            statusMessage = "تم سحب نهاية الطبقة إلى المؤشر"
+        }
+    }
+
+    func setLayerTimingRange(layerId: UInt64, inPoint: Double? = nil, outPoint: Double? = nil, delta: Double? = nil, mergeKey: String? = nil) async {
+        var params: [String: Any] = ["layers": [layerId]]
+        if let inPoint { params["in"] = inPoint }
+        if let outPoint { params["out"] = outPoint }
+        if let delta { params["delta"] = delta }
+        if let mergeKey { params["merge"] = mergeKey }
+        _ = await execute("layer.timing", params: params, refresh: false)
+        await renderCurrentFrame()
+        await refreshSnapshot()
+    }
+
+    func nudgeLayerFrames(_ frames: Int) async {
+        guard let lid = selectedLayerId else { return }
+        let cmd: String
+        switch frames {
+        case ...(-10): cmd = "layer.moveEarlier10"
+        case ..<0: cmd = "layer.moveEarlier"
+        case 10...: cmd = "layer.moveLater10"
+        default: cmd = "layer.moveLater"
+        }
+        _ = await execute(cmd, params: ["layers": [lid]], refresh: true)
+    }
+
+    func setWorkAreaStart() async {
+        if await execute("comp.workArea", params: ["set": "begin"], refresh: true) {
+            statusMessage = "تم تحديد بداية الجزء [ عند المؤشر"
+        }
+    }
+
+    func setWorkAreaEnd() async {
+        if await execute("comp.workArea", params: ["set": "end"], refresh: true) {
+            statusMessage = "تم تحديد نهاية الجزء ] عند المؤشر"
+        }
+    }
+
+    func liftWorkArea(selectedOnly: Bool = false) async {
+        var params: [String: Any] = [:]
+        if selectedOnly, let lid = selectedLayerId {
+            params["layers"] = [lid]
+        }
+        if await execute("edit.liftWorkArea", params: params, refresh: true) {
+            statusMessage = "تم حذف الجزء المحدد (مع ترك فراغ)"
+        }
+    }
+
+    func extractWorkArea(selectedOnly: Bool = false) async {
+        var params: [String: Any] = [:]
+        if selectedOnly, let lid = selectedLayerId {
+            params["layers"] = [lid]
+        }
+        if await execute("edit.extractWorkArea", params: params, refresh: true) {
+            statusMessage = "تم حذف الجزء المحدد وضم الفيديو"
+        }
+    }
+
+    func trimCompToWorkArea() async {
+        if await execute("comp.trimToWorkArea", params: [:], refresh: true) {
+            statusMessage = "تم قص المشهد بالكامل على منطقة العمل"
+        }
+    }
+
+    // MARK: - الحافظة والتنظيم (Copy, Cut, Paste, Pre-compose, Markers, Labels)
+
+    func cutSelectedLayers() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("edit.cut", params: ["layers": [lid]], refresh: true) {
+            statusMessage = "تم قص الطبقة إلى الحافظة"
+        }
+    }
+
+    func copySelectedLayers() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("edit.copy", params: ["layers": [lid]], refresh: false) {
+            statusMessage = "تم نسخ الطبقة"
+        }
+    }
+
+    func pasteClipboard() async {
+        if await execute("edit.paste", params: [:], refresh: true) {
+            statusMessage = "تم اللصق بنجاح"
+        }
+    }
+
+    func selectAllLayers() async {
+        _ = await execute("edit.selectAll", params: [:], refresh: true)
+    }
+
+    func precomposeSelectedLayer(name: String = "مشهد مدمج (Pre-comp)") async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً للتجميع"
+            return
+        }
+        if await execute("layer.precompose", params: ["layers": [lid], "name": name, "mode": "move"], refresh: true) {
+            statusMessage = "تم تجميع الطبقة في Pre-comp"
+        }
+    }
+
+    func unprecomposeSelectedLayer() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("layer.unprecompose", params: ["layer": lid, "force": true], refresh: true) {
+            statusMessage = "تم فك تجميع الـ Pre-comp"
+        }
+    }
+
+    func setLayerLabel(layerId: UInt64, label: String) async {
+        _ = await execute("edit.label", params: ["layers": [layerId], "label": label], refresh: true)
+    }
+
+    func addMarker(onLayer: Bool = true) async {
+        if onLayer, let lid = selectedLayerId {
+            if await execute("layer.addMarker", params: ["layers": [lid]], refresh: true) {
+                statusMessage = "تم إضافة علامة (Marker) على الطبقة"
+            }
+        } else {
+            if await execute("comp.addMarker", params: [:], refresh: true) {
+                statusMessage = "تم إضافة علامة (Marker) على التايملاين"
+            }
+        }
+    }
+
+    // MARK: - السرعة والزمن (Speed, Reverse, Freeze Frame, Time Remap)
+
+    func setLayerStretch(percent: Double) async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لتغيير السرعة"
+            return
+        }
+        if await execute("layer.timeStretch", params: ["layers": [lid], "percent": percent], refresh: true) {
+            let speed = 100.0 / max(1.0, abs(percent))
+            statusMessage = String(format: "تم ضبط السرعة إلى %.2g×", speed)
+        }
+    }
+
+    func reverseLayerTime() async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لعكسها"
+            return
+        }
+        if await execute("layer.timeReverse", params: ["layers": [lid]], refresh: true) {
+            statusMessage = "تم عكس اتجاه التشغيل (Reverse)"
+        }
+    }
+
+    func freezeLayerFrame() async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لتجميد اللقطة"
+            return
+        }
+        if await execute("layer.freezeFrame", params: ["layers": [lid]], refresh: true) {
+            statusMessage = "تم تجميد اللقطة عند المؤشر (Freeze Frame)"
+        }
+    }
+
+    func enableTimeRemap() async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة فيديو أو مشهد لتفعيل Time Remap"
+            return
+        }
+        if await execute("layer.enableTimeRemap", params: ["layers": [lid]], refresh: true) {
+            statusMessage = "تم تفعيل Time Remap (يمكنك تحريك السرعة بالكي فريم)"
+        }
+    }
+
+    // MARK: - التحويلات السريعة والماسك والتراك مات
+
+    func applyLayerTransformOp(_ op: String, message: String) async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً"
+            return
+        }
+        if await execute("layer.transform", params: ["layer": lid, "op": op], refresh: true) {
+            statusMessage = message
+        }
+    }
+
+    func addLayerMask(shape: String, label: String) async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لإضافة ماسك"
+            return
+        }
+        if await execute("layer.addMask", params: ["layer": lid, "shape": shape], refresh: true) {
+            statusMessage = "تم إضافة \(label)"
+        }
+    }
+
+    func invertLayerMask() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("layer.mask.invert", params: ["layer": lid], refresh: true) {
+            statusMessage = "تم عكس الماسك"
+        }
+    }
+
+    func removeAllMasks() async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("layer.mask.removeAll", params: ["layers": [lid]], refresh: true) {
+            statusMessage = "تم حذف جميع الماسكات"
+        }
+    }
+
+    func setTrackMatte(op: String, label: String) async {
+        guard let lid = selectedLayerId else { return }
+        if await execute("layer.trackMatte", params: ["layers": [lid], "op": op], refresh: true) {
+            statusMessage = "تم ضبط Track Matte: \(label)"
         }
     }
 
@@ -639,7 +899,7 @@ final class EffectCraftEngine: ObservableObject {
     }
 
     func jumpToKeyframe(layer: LayerInfo, prop: PropNode, forward: Bool) async {
-        let keyCompTimes = (prop.keys ?? []).map { layer.start + $0.time * layer.stretch }.sorted()
+        let keyCompTimes = (prop.keys ?? []).map { layer.start + $0.time * (layer.stretch / 100.0) }.sorted()
         guard !keyCompTimes.isEmpty else { return }
         let eps = 0.015
         if forward {
