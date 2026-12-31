@@ -16,7 +16,7 @@ struct LayerInspectorView: View {
            tree.id == layer.id
         {
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 8) {
                     layerHeaderCard(layer)
 
                     if layer.type.lowercased() == "null" {
@@ -32,8 +32,9 @@ struct LayerInspectorView: View {
                     transformCard(layer, tree: tree)
                     effectsStackCard(layer, tree: tree)
                 }
-                .padding(12)
+                .padding(7)
             }
+            .background(AETheme.panel)
             .sheet(isPresented: Binding(
                 get: { expressionTargetPath != nil },
                 set: { if !$0 { expressionTargetPath = nil } }
@@ -41,11 +42,21 @@ struct LayerInspectorView: View {
                 expressionEditorSheet(layerId: layer.id)
             }
         } else {
-            ContentUnavailableView(
-                "لم يتم اختيار طبقة",
-                systemImage: "diamond.fill",
-                description: Text("اختر أي طبقة من التايملاين للتحكم بالكي فريم، الربط بالـ Null، الحركة، والتأثيرات.")
-            )
+            VStack(spacing: 6) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.title3)
+                    .foregroundStyle(AETheme.textSecondary)
+                Text("اختر طبقة من التايملاين")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(AETheme.textPrimary)
+                Text("ستظهر هنا إعدادات الكي فريم، النول (Parent)، والتأثيرات.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(AETheme.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AETheme.panel)
         }
     }
 

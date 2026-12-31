@@ -24,13 +24,14 @@ struct EffectsBrowserView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            // شريط البحث
-            HStack(spacing: 8) {
+        VStack(spacing: 5) {
+            // شريط البحث المصغر مثل After Effects Effects & Presets
+            HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.white.opacity(0.5))
-                TextField("ابحث في \(engine.effectsCatalog.count) تأثير (Blur, Glow, Curves, Shake...)", text: $searchText)
-                    .font(.subheadline)
+                    .font(.system(size: 10))
+                    .foregroundStyle(AETheme.textSecondary)
+                TextField("بحث في \(engine.effectsCatalog.count) تأثير...", text: $searchText)
+                    .font(.system(size: 11))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 if !searchText.isEmpty {
@@ -38,46 +39,49 @@ struct EffectsBrowserView: View {
                         searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.white.opacity(0.5))
+                            .font(.system(size: 11))
+                            .foregroundStyle(AETheme.textSecondary)
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(AETheme.panelDark, in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(AETheme.hairline, lineWidth: 0.7))
+            .padding(.horizontal, 6)
+            .padding(.top, 6)
 
             // تصنيفات التأثيرات
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     ForEach(categories, id: \.self) { category in
                         let isSelected = selectedCategory == category
                         Button {
                             selectedCategory = category
                         } label: {
                             Text(arabicCategoryName(category))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(isSelected ? .white : .white.opacity(0.65))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(isSelected ? Color.accentColor : Color.white.opacity(0.08), in: Capsule())
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? .white : AETheme.textSecondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(isSelected ? AETheme.blue : AETheme.panelDark, in: RoundedRectangle(cornerRadius: 4))
                         }
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 6)
             }
 
             if engine.selectedLayerId == nil {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     Image(systemName: "info.circle.fill")
+                        .font(.system(size: 10))
                         .foregroundStyle(.orange)
-                    Text("اختر طبقة أولاً (أو أضف طبقة تعديل FX) لتطبيق التأثير عليها.")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
+                    Text("اختر طبقة أو أضف طبقة تعديل FX لتطبيق التأثير.")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(AETheme.textSecondary)
                     Spacer()
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 6)
             }
 
             List {
@@ -88,41 +92,47 @@ struct EffectsBrowserView: View {
                             onApplied()
                         }
                     } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 6) {
                             Image(systemName: "sparkles")
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 24)
+                                .font(.system(size: 10))
+                                .foregroundStyle(AETheme.blue)
+                                .frame(width: 14)
 
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 1) {
                                 Text(fx.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                Text("\(arabicCategoryName(fx.category)) · \(fx.params.count) خاصية قابلة للكي فريم")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(AETheme.textPrimary)
+                                    .lineLimit(1)
+                                Text("\(arabicCategoryName(fx.category)) · \(fx.params.count)")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(AETheme.textSecondary)
+                                    .lineLimit(1)
                             }
 
-                            Spacer()
+                            Spacer(minLength: 2)
 
                             if fx.gpu {
-                                Text("Metal")
-                                    .font(.system(size: 9, weight: .bold))
+                                Text("GPU")
+                                    .font(.system(size: 8, weight: .bold, design: .monospaced))
                                     .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.green.opacity(0.16), in: Capsule())
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
                             }
 
                             Image(systemName: "plus.circle.fill")
-                                .foregroundStyle(.white.opacity(0.65))
+                                .font(.system(size: 11))
+                                .foregroundStyle(AETheme.blue.opacity(0.85))
                         }
                     }
-                    .listRowBackground(Color.white.opacity(0.04))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+                    .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
+        .background(AETheme.panel)
     }
 
     private func arabicCategoryName(_ cat: String) -> String {

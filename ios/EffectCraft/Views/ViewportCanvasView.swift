@@ -12,7 +12,7 @@ struct ViewportCanvasView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color(red: 0.04, green: 0.045, blue: 0.06)
+                AETheme.panelDark
 
                 if let cgImage = engine.currentFrame {
                     ZStack {
@@ -31,7 +31,7 @@ struct ViewportCanvasView: View {
                                 }
                             }
                     }
-                    .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
+                    .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
                     .scaleEffect(zoomScale)
                     .offset(panOffset)
                     .gesture(layerMoveGesture(in: geo.size, frameWidth: CGFloat(cgImage.width), frameHeight: CGFloat(cgImage.height)))
@@ -52,67 +52,40 @@ struct ViewportCanvasView: View {
                         }
                     }
                 } else {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 8) {
                         ProgressView()
-                            .tint(Color.accentColor)
+                            .tint(AETheme.blue)
                         Text("جاري الرندر بمحرك EffectCraft...")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.6))
+                            .font(.caption2)
+                            .foregroundStyle(AETheme.textSecondary)
                     }
                 }
 
-                // مؤشر Metal والأبعاد وخطوط الأمان
+                // مؤشر خطوط الأمان ونسبة التكبير فقط (معلومات الدقة والـ Metal في الشريط السفلي للوحة)
                 VStack {
                     HStack {
+                        if zoomScale != 1.0 {
+                            Text("\(Int(zoomScale * 100))%")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.88))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                        }
                         Spacer()
                         Button {
                             showSafeGuides.toggle()
                         } label: {
                             Image(systemName: showSafeGuides ? "viewfinder.circle.fill" : "viewfinder.circle")
-                                .font(.system(size: 16))
-                                .foregroundStyle(showSafeGuides ? Color.accentColor : .white.opacity(0.55))
-                                .padding(6)
+                                .font(.system(size: 14))
+                                .foregroundStyle(showSafeGuides ? AETheme.blue : .white.opacity(0.55))
+                                .padding(4)
                                 .background(Color.black.opacity(0.45), in: Circle())
                         }
                     }
                     Spacer()
-                    HStack(spacing: 6) {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(engine.usedGpu ? Color.green : Color.orange)
-                                .frame(width: 6, height: 6)
-                            Text(engine.usedGpu ? "Metal GPU" : "CPU")
-                                .font(.caption2.weight(.semibold))
-                            Text(String(format: "· %.1f ms", engine.renderMs))
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.7))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.55), in: Capsule())
-
-                        if let comp = engine.activeComp {
-                            Text("\(comp.width)×\(comp.height) · \(Int(comp.frameRate.rounded()))fps")
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.55), in: Capsule())
-                        }
-
-                        Spacer()
-
-                        if zoomScale != 1.0 {
-                            Text("\(Int(zoomScale * 100))%")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.55), in: Capsule())
-                        }
-                    }
                 }
-                .padding(8)
+                .padding(6)
             }
             .environment(\.layoutDirection, .leftToRight)
             .clipped()

@@ -1,250 +1,473 @@
 import SwiftUI
 
-enum StudioDeckTab: String, CaseIterable, Identifiable {
-    case timeline = "التايملاين"
-    case inspector = "الخصائص والكي فريم"
-    case effects = "التأثيرات"
+private enum AEWorkspaceLayout: String, CaseIterable, Identifiable {
+    case standard = "قياسي (4 لوحات)"
+    case viewerFocus = "شاشة كبيرة"
+    case timelineFocus = "تايملاين كبير"
 
     var id: String { rawValue }
+}
 
-    var icon: String {
-        switch self {
-        case .timeline: return "slider.horizontal.below.rectangle"
-        case .inspector: return "diamond.fill"
-        case .effects: return "sparkles"
-        }
-    }
+private enum AELeftPanelTab: String, CaseIterable, Identifiable {
+    case effectControls = "التحكم والخصائص"
+    case project = "المشروع"
+
+    var id: String { rawValue }
+}
+
+private enum AERightPanelTab: String, CaseIterable, Identifiable {
+    case effects = "التأثيرات"
+    case quickTools = "إضافة سريعة"
+
+    var id: String { rawValue }
 }
 
 struct StudioView: View {
     @EnvironmentObject private var engine: EffectCraftEngine
 
-    @State private var selectedTab: StudioDeckTab = .timeline
+    @State private var workspace: AEWorkspaceLayout = .standard
+    @State private var leftTab: AELeftPanelTab = .effectControls
+    @State private var rightTab: AERightPanelTab = .effects
+    @State private var showLeftPanel: Bool = true
+    @State private var showRightPanel: Bool = true
+
     @State private var showAddLayer = false
     @State private var showExport = false
     @State private var showProjects = false
     @State private var showGraphEditor = false
 
-    private let studioBg = Color(red: 0.06, green: 0.065, blue: 0.085)
-    private let panelBg = Color(red: 0.10, green: 0.105, blue: 0.135)
-
     var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
+            let upperRatio: CGFloat = {
+                switch workspace {
+                case .standard: return 0.53
+                case .viewerFocus: return 0.68
+                case .timelineFocus: return 0.36
+                }
+            }()
+            let topBarHeight: CGFloat = 34
+            let bodyHeight = max(200, geo.size.height - topBarHeight)
+            let upperHeight = bodyHeight * upperRatio
+            let lowerHeight = bodyHeight - upperHeight - 2
 
             ZStack(alignment: .top) {
-                studioBg.ignoresSafeArea()
+                AETheme.chrome.ignoresSafeArea()
 
-                if isLandscape {
-                    HStack(spacing: 0) {
-                        VStack(spacing: 0) {
-                            topToolbar
-                            ViewportCanvasView()
-                            transportBar
+                VStack(spacing: 0) {
+                    // ROW 1: Authentic After Effects Menu & Tools Bar
+                    aeTopMenuAndToolsBar
+                        .frame(height: topBarHeight)
+
+                    Rectangle().fill(AETheme.border).frame(height: 1)
+
+                    // ROW 2: Upper Docked 3-Panel Row (Project/Effect Controls | Composition Viewer | Effects & Presets)
+                    HStack(spacing: 2) {
+                        if showLeftPanel && workspace != .viewerFocus {
+                            leftDockedPanel
+                                .frame(width: max(195, geo.size.width * 0.27))
                         }
-                        .frame(width: geo.size.width * 0.56)
 
-                        Divider().overlay(Color.white.opacity(0.08))
+                        centerCompositionPanel
+                            .frame(maxWidth: .infinity)
 
-                        VStack(spacing: 0) {
-                            deckTabBar
-                            deckContent
+                        if showRightPanel && workspace != .viewerFocus {
+                            rightDockedPanel
+                                .frame(width: max(185, geo.size.width * 0.25))
                         }
-                        .background(panelBg)
                     }
-                } else {
-                    VStack(spacing: 0) {
-                        topToolbar
-                        ViewportCanvasView()
-                            .frame(height: max(210, geo.size.height * 0.34))
-                        transportBar
-                        deckTabBar
-                        deckContent
-                            .frame(maxHeight: .infinity)
-                            .background(panelBg)
-                    }
+                    .frame(height: upperHeight)
+
+                    Rectangle().fill(AETheme.border).frame(height: 2)
+
+                    // ROW 3: Full-Width Authentic After Effects Timeline
+                    AETimelineView(
+                        onOpenAddLayer: { showAddLayer = true },
+                        onOpenGraphEditor: { showGraphEditor = true },
+                        onOpenEffectControls: {
+                            showLeftPanel = true
+                            leftTab = .effectControls
+                            if workspace == .viewerFocus { workspace = .standard }
+                        }
+                    )
+                    .frame(height: lowerHeight)
                 }
 
+                // Compact Floating Toast Notification
                 if let err = engine.errorMessage {
-                    toastBanner(text: err, isError: true) {
-                        engine.errorMessage = nil
-                    }
+                    toastBanner(text: err, isError: true) { engine.errorMessage = nil }
                 } else if let msg = engine.statusMessage {
-                    toastBanner(text: msg, isError: false) {
-                        engine.statusMessage = nil
-                    }
+                    toastBanner(text: msg, isError: false) { engine.statusMessage = nil }
                 }
             }
         }
         .sheet(isPresented: $showAddLayer) {
-            AddLayerSheet()
-                .environmentObject(engine)
+            AddLayerSheet().environmentObject(engine)
         }
         .sheet(isPresented: $showExport) {
-            ExportSheet()
-                .environmentObject(engine)
+            ExportSheet().environmentObject(engine)
         }
         .sheet(isPresented: $showProjects) {
-            ProjectsSheet()
-                .environmentObject(engine)
+            ProjectsSheet().environmentObject(engine)
         }
         .sheet(isPresented: $showGraphEditor) {
-            GraphEditorSheet()
-                .environmentObject(engine)
+            GraphEditorSheet().environmentObject(engine)
         }
     }
 
-    // MARK: - Top Studio Bar
+    // MARK: - ROW 1: Top After Effects Menu Bar + Tools Strip
 
-    private var topToolbar: some View {
-        HStack(spacing: 8) {
-            // رجوع إلى مشاريعي مع حفظ تلقائي
+    private var aeTopMenuAndToolsBar: some View {
+        HStack(spacing: 6) {
+            // Back to My Projects (auto-saves)
             Button {
                 Task { await engine.closeProjectToHome() }
             } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.09), in: Circle())
-            }
-
-            Button {
-                showProjects = true
-            } label: {
-                HStack(spacing: 5) {
-                    Text(engine.currentProjectURL?.deletingPathExtension().lastPathComponent ?? engine.activeComp?.name ?? "EffectCraft")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.6))
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("مشاريعي")
+                        .font(.system(size: 11, weight: .bold))
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.09), in: Capsule())
+                .foregroundStyle(AETheme.blue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(AETheme.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
             }
 
-            Spacer()
+            // AE Desktop-Style Dropdown Menus + Tools Strip (horizontally scrollable on narrow iPhones)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Menu("ملف") {
+                        Button { Task { await engine.saveCurrentProject() } } label: { Label("حفظ المشروع", systemImage: "square.and.arrow.down") }
+                        Button { showProjects = true } label: { Label("إعدادات والمشاهد...", systemImage: "folder") }
+                        Button { showAddLayer = true } label: { Label("استيراد ميديا / AEP / Lottie...", systemImage: "doc.badge.plus") }
+                        Divider()
+                        Button { showExport = true } label: { Label("تصدير (Render Queue)...", systemImage: "film.stack") }
+                        Divider()
+                        Button(role: .destructive) {
+                            Task { await engine.deleteCurrentProject() }
+                        } label: {
+                            Label("حذف المشروع الحالي", systemImage: "trash")
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
 
-            // تراجع / إعادة
-            HStack(spacing: 2) {
+                    Menu("طبقة") {
+                        Button { Task { await engine.addNullLayer() } } label: { Label("جديد ◂ كائن نول (Null Object)", systemImage: "viewfinder") }
+                        Button {
+                            Task {
+                                await engine.addAdjustmentLayer()
+                                showLeftPanel = true
+                                leftTab = .effectControls
+                            }
+                        } label: { Label("جديد ◂ طبقة تعديل (Adjustment Layer)", systemImage: "circle.lefthalf.filled") }
+                        Divider()
+                        Button { showAddLayer = true } label: { Label("جديد ◂ نص / شكل / لون / ميديا...", systemImage: "plus") }
+                        Button { Task { await engine.addCameraLayer() } } label: { Label("جديد ◂ كاميرا 3D", systemImage: "video") }
+                        Button { Task { await engine.addLightLayer() } } label: { Label("جديد ◂ إضاءة 3D", systemImage: "lightbulb") }
+                        Divider()
+                        Button { Task { await engine.duplicateSelectedLayers() } } label: { Label("تكرار الطبقة", systemImage: "plus.square.on.square") }
+                        Button(role: .destructive) { Task { await engine.deleteSelectedLayers() } } label: { Label("حذف الطبقة", systemImage: "trash") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
+
+                    Menu("تأثير") {
+                        Button {
+                            showRightPanel = true
+                            rightTab = .effects
+                            if workspace == .viewerFocus { workspace = .standard }
+                        } label: { Label("مكتبة 308 تأثير (Effects & Presets)", systemImage: "sparkles") }
+                        Button {
+                            showLeftPanel = true
+                            leftTab = .effectControls
+                            if workspace == .viewerFocus { workspace = .standard }
+                        } label: { Label("التحكم بالتأثيرات (Effect Controls)", systemImage: "slider.horizontal.3") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
+
+                    Menu("تحريك") {
+                        Button { showGraphEditor = true } label: { Label("محرر المنحنيات (Graph Editor)", systemImage: "chart.xyaxis.line") }
+                        Button { Task { await engine.applyEasyEase(which: "both") } } label: { Label("حركة ناعمة (Easy Ease F9)", systemImage: "diamond.fill") }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AETheme.textPrimary)
+
+                    Divider().frame(height: 16).overlay(AETheme.hairline)
+
+                    // AE Compact Tools Strip
+                    HStack(spacing: 4) {
+                        aeToolIcon("textformat", tint: AETheme.textPrimary) { showAddLayer = true }
+                        aeToolIcon("viewfinder", tint: .purple) { Task { await engine.addNullLayer() } }
+                        aeToolIcon("circle.lefthalf.filled", tint: .orange) {
+                            Task {
+                                await engine.addAdjustmentLayer()
+                                showLeftPanel = true
+                                leftTab = .effectControls
+                            }
+                        }
+                        aeToolIcon("arrow.uturn.backward", tint: (engine.snapshot?.canUndo ?? false) ? AETheme.textPrimary : .white.opacity(0.25)) {
+                            Task { await engine.undo() }
+                        }
+                        aeToolIcon("arrow.uturn.forward", tint: (engine.snapshot?.canRedo ?? false) ? AETheme.textPrimary : .white.opacity(0.25)) {
+                            Task { await engine.redo() }
+                        }
+                    }
+                }
+            }
+
+            // Panel show/hide toggles & Workspace switcher
+            HStack(spacing: 4) {
                 Button {
-                    Task { await engine.undo() }
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        if workspace == .viewerFocus { workspace = .standard }
+                        showLeftPanel.toggle()
+                    }
                 } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 30, height: 30)
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 11))
+                        .foregroundStyle(showLeftPanel && workspace != .viewerFocus ? AETheme.blue : AETheme.textSecondary)
+                        .frame(width: 24, height: 22)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
                 }
-                .disabled(!(engine.snapshot?.canUndo ?? false))
 
                 Button {
-                    Task { await engine.redo() }
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        if workspace == .viewerFocus { workspace = .standard }
+                        showRightPanel.toggle()
+                    }
                 } label: {
-                    Image(systemName: "arrow.uturn.forward")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 30, height: 30)
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 11))
+                        .foregroundStyle(showRightPanel && workspace != .viewerFocus ? AETheme.blue : AETheme.textSecondary)
+                        .frame(width: 24, height: 22)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
                 }
-                .disabled(!(engine.snapshot?.canRedo ?? false))
-            }
-            .foregroundStyle(.white)
 
-            // محرر المنحنيات (Graph Editor)
-            Button {
-                showGraphEditor = true
-            } label: {
-                Image(systemName: "chart.xyaxis.line")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.yellow)
-                    .frame(width: 32, height: 32)
-                    .background(Color.yellow.opacity(0.14), in: Circle())
+                Menu {
+                    ForEach(AEWorkspaceLayout.allCases) { ws in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) { workspace = ws }
+                        } label: {
+                            if workspace == ws {
+                                Label(ws.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(ws.rawValue)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("مساحة العمل")
+                            .font(.system(size: 10, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5))
+                    }
+                    .foregroundStyle(AETheme.textPrimary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 4))
+                }
             }
 
-            // تصدير
+            // Export Button
             Button {
                 showExport = true
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                     Text("تصدير")
-                        .font(.caption.weight(.bold))
+                        .font(.system(size: 10.5, weight: .bold))
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.accentColor, in: Capsule())
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(AETheme.blue, in: RoundedRectangle(cornerRadius: 4))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.45))
+        .padding(.horizontal, 8)
+        .background(AETheme.header)
     }
 
-    // MARK: - Transport & Playback Bar
+    private func aeToolIcon(_ systemName: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 22)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+        }
+    }
 
-    private var transportBar: some View {
-        VStack(spacing: 4) {
-            if let comp = engine.activeComp, comp.duration > 0 {
-                Slider(
-                    value: Binding(
-                        get: { min(max(0, engine.currentTime), comp.duration) },
-                        set: { newTime in
-                            Task { await engine.seek(to: newTime) }
-                        }
-                    ),
-                    in: 0...comp.duration
-                )
-                .environment(\.layoutDirection, .leftToRight)
-                .tint(Color.accentColor)
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-            }
+    // MARK: - LEFT DOCKED PANEL (Project & Effect Controls)
 
-            HStack(spacing: 10) {
-                // قراءة الوقت
-                Text(formattedTimecode)
-                    .font(.system(.caption, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-
-                Spacer()
-
-                // أزرار التشغيل والتحريك فريم بفريم
-                HStack(spacing: 16) {
+    private var leftDockedPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(AELeftPanelTab.allCases) { tab in
+                    let active = leftTab == tab
                     Button {
-                        Task { await engine.stepFrames(-1) }
+                        leftTab = tab
                     } label: {
-                        Image(systemName: "backward.frame.fill")
-                            .font(.system(size: 15))
-                    }
-
-                    Button {
-                        engine.togglePlayback()
-                    } label: {
-                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.accentColor, in: Circle())
-                    }
-
-                    Button {
-                        Task { await engine.stepFrames(1) }
-                    } label: {
-                        Image(systemName: "forward.frame.fill")
-                            .font(.system(size: 15))
+                        Text(tab.rawValue)
+                            .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : AETheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(active ? AETheme.panel : AETheme.header)
+                            .overlay(alignment: .top) {
+                                if active { Rectangle().fill(AETheme.blue).frame(height: 2) }
+                            }
                     }
                 }
-                .environment(\.layoutDirection, .leftToRight)
-                .foregroundStyle(.white)
+            }
+            .background(AETheme.header)
+
+            Divider().overlay(AETheme.border)
+
+            switch leftTab {
+            case .effectControls:
+                LayerInspectorView(
+                    onOpenEffects: {
+                        showRightPanel = true
+                        rightTab = .effects
+                    },
+                    onOpenGraphEditor: { showGraphEditor = true }
+                )
+            case .project:
+                projectItemsPanel
+            }
+        }
+        .background(AETheme.panel)
+        .overlay(Rectangle().stroke(AETheme.border, lineWidth: 1))
+    }
+
+    private var projectItemsPanel: some View {
+        let items = engine.snapshot?.summary.items ?? []
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    showAddLayer = true
+                } label: {
+                    Label("استيراد", systemImage: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(AETheme.blue.opacity(0.35), in: RoundedRectangle(cornerRadius: 4))
+                }
+                Button {
+                    showProjects = true
+                } label: {
+                    Label("إعدادات", systemImage: "gearshape")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AETheme.textPrimary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                }
+                Spacer()
+                Text(engine.snapshot?.summary.bitDepth ?? "8 bpc")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(AETheme.blue)
+            }
+            .padding(6)
+            .background(AETheme.panelDark)
+
+            Divider().overlay(AETheme.hairline)
+
+            List {
+                ForEach(items) { item in
+                    Button {
+                        let t = item.type.lowercased()
+                        if t == "composition" || t == "comp" {
+                            Task { await engine.openComposition(id: item.id) }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: iconForProjectItem(item.type))
+                                .font(.system(size: 10))
+                                .foregroundStyle(AETheme.blue)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(AETheme.textPrimary)
+                                    .lineLimit(1)
+                                Text(item.type)
+                                    .font(.system(size: 8.5))
+                                    .foregroundStyle(AETheme.textSecondary)
+                            }
+                            Spacer()
+                            if engine.activeComp?.id == item.id {
+                                Circle().fill(AETheme.blue).frame(width: 6, height: 6)
+                            }
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    private func iconForProjectItem(_ type: String) -> String {
+        switch type.lowercased() {
+        case "composition", "comp": return "film.stack"
+        case "folder": return "folder.fill"
+        case "solid": return "square.fill"
+        default: return "photo"
+        }
+    }
+
+    // MARK: - CENTER DOCKED PANEL (Composition Viewport + AE Viewer Bar)
+
+    private var centerCompositionPanel: some View {
+        VStack(spacing: 0) {
+            // AE Composition Tab Header
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "film")
+                        .font(.system(size: 10))
+                        .foregroundStyle(AETheme.blue)
+                    Text("المشهد: \(engine.activeComp?.name ?? "—")")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(AETheme.panel)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(AETheme.blue).frame(height: 2)
+                }
 
                 Spacer()
 
-                // دقة المعاينة
+                if let comp = engine.activeComp {
+                    Text("\(comp.width)×\(comp.height)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(AETheme.textSecondary)
+                }
+            }
+            .padding(.horizontal, 4)
+            .background(AETheme.header)
+
+            Divider().overlay(AETheme.border)
+
+            // Live Metal Viewport
+            ViewportCanvasView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider().overlay(AETheme.border)
+
+            // AE Bottom Viewer Strip (Play/Pause, Frame Step, Resolution, Transparency)
+            HStack(spacing: 10) {
+                // Resolution picker (Full / Half / Quarter)
                 Menu {
                     ForEach(PreviewResolution.allCases) { res in
                         Button {
@@ -257,123 +480,188 @@ struct StudioView: View {
                             }
                         }
                     }
-                    Divider()
-                    Toggle("شبكة الشفافية", isOn: $engine.showTransparencyGrid)
                 } label: {
-                    Text(engine.previewResolution.shortLabel)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                    HStack(spacing: 2) {
+                        Text(engine.previewResolution.shortLabel)
+                            .font(.system(size: 10, weight: .bold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7))
+                    }
+                    .foregroundStyle(AETheme.textPrimary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 3))
                 }
 
-                // إضافة طبقة (+)
+                // Transparency grid toggle
                 Button {
-                    showAddLayer = true
+                    engine.showTransparencyGrid.toggle()
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .bold))
-                        Text("إضافة")
-                            .font(.caption2.weight(.bold))
+                    Image(systemName: "checkerboard.rectangle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(engine.showTransparencyGrid ? AETheme.blue : AETheme.textSecondary)
+                }
+
+                Spacer()
+
+                // Compact Transport Controls
+                HStack(spacing: 12) {
+                    Button { Task { await engine.stepFrames(-1) } } label: {
+                        Image(systemName: "backward.frame.fill").font(.system(size: 11))
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.16), in: Capsule())
+                    Button { engine.togglePlayback() } label: {
+                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(engine.isPlaying ? AETheme.blue : .white)
+                    }
+                    Button { Task { await engine.stepFrames(1) } } label: {
+                        Image(systemName: "forward.frame.fill").font(.system(size: 11))
+                    }
+                }
+                .environment(\.layoutDirection, .leftToRight)
+                .foregroundStyle(AETheme.textPrimary)
+
+                Spacer()
+
+                // Metal badge
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(engine.usedGpu ? Color.green : Color.orange)
+                        .frame(width: 6, height: 6)
+                    Text(String(format: "%.1fms", engine.renderMs))
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(AETheme.textSecondary)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(AETheme.header)
         }
-        .background(Color(red: 0.085, green: 0.09, blue: 0.115))
+        .background(AETheme.panelDark)
+        .overlay(Rectangle().stroke(AETheme.border, lineWidth: 1))
     }
 
-    // MARK: - Lower Deck Tab Switcher
+    // MARK: - RIGHT DOCKED PANEL (Effects & Presets 308 + Quick Add)
 
-    private var deckTabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(StudioDeckTab.allCases) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: tab.icon)
-                            .font(.caption.weight(.semibold))
+    private var rightDockedPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(AERightPanelTab.allCases) { tab in
+                    let active = rightTab == tab
+                    Button {
+                        rightTab = tab
+                    } label: {
                         Text(tab == .effects && !engine.effectsCatalog.isEmpty
-                             ? "\(tab.rawValue) (\(engine.effectsCatalog.count))"
+                             ? "التأثيرات (\(engine.effectsCatalog.count))"
                              : tab.rawValue)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.5))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(isSelected ? Color.white.opacity(0.09) : Color.clear)
-                    .overlay(alignment: .bottom) {
-                        if isSelected {
-                            Rectangle()
-                                .fill(Color.accentColor)
-                                .frame(height: 2)
-                        }
+                            .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : AETheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(active ? AETheme.panel : AETheme.header)
+                            .overlay(alignment: .top) {
+                                if active { Rectangle().fill(AETheme.blue).frame(height: 2) }
+                            }
                     }
                 }
             }
+            .background(AETheme.header)
+
+            Divider().overlay(AETheme.border)
+
+            switch rightTab {
+            case .effects:
+                EffectsBrowserView {
+                    showLeftPanel = true
+                    leftTab = .effectControls
+                }
+            case .quickTools:
+                quickToolsPanel
+            }
         }
-        .background(Color.black.opacity(0.35))
+        .background(AETheme.panel)
+        .overlay(Rectangle().stroke(AETheme.border, lineWidth: 1))
     }
 
-    @ViewBuilder
-    private var deckContent: some View {
-        switch selectedTab {
-        case .timeline:
-            StudioTimelineView(
-                onOpenInspector: { selectedTab = .inspector },
-                onOpenAddLayer: { showAddLayer = true }
-            )
-        case .inspector:
-            LayerInspectorView(
-                onOpenEffects: { selectedTab = .effects },
-                onOpenGraphEditor: { showGraphEditor = true }
-            )
-        case .effects:
-            EffectsBrowserView(onApplied: { selectedTab = .inspector })
+    private var quickToolsPanel: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                quickActionTile("إضافة نول (Null)", subtitle: "ربط وتحريك الطبقات معاً", icon: "viewfinder", color: .purple) {
+                    Task {
+                        await engine.addNullLayer()
+                        showLeftPanel = true
+                        leftTab = .effectControls
+                    }
+                }
+                quickActionTile("طبقة تعديل (FX)", subtitle: "تطبيق التأثيرات على كل ما تحتها", icon: "circle.lefthalf.filled", color: .orange) {
+                    Task {
+                        await engine.addAdjustmentLayer()
+                        showLeftPanel = true
+                        leftTab = .effectControls
+                    }
+                }
+                quickActionTile("إضافة نص / صورة / فيديو", subtitle: "استيراد أو إنشاء طبقة جديدة", icon: "plus.rectangle.on.folder", color: AETheme.blue) {
+                    showAddLayer = true
+                }
+                quickActionTile("محرر المنحنيات (Graph)", subtitle: "تعديل سرعة ونعومة الكي فريم", icon: "chart.xyaxis.line", color: AETheme.keyYellow) {
+                    showGraphEditor = true
+                }
+                quickActionTile("كاميرا 3D", subtitle: "منظور وحركة ثلاثية الأبعاد", icon: "video.fill", color: .cyan) {
+                    Task { await engine.addCameraLayer() }
+                }
+                quickActionTile("إضاءة 3D", subtitle: "إضاءة وظلال للمشهد", icon: "lightbulb.fill", color: .yellow) {
+                    Task { await engine.addLightLayer() }
+                }
+            }
+            .padding(8)
         }
     }
 
-    private var formattedTimecode: String {
-        let fps = max(engine.activeComp?.frameRate ?? 30.0, 1.0)
-        let totalSeconds = max(0.0, engine.currentTime)
-        let mins = Int(totalSeconds) / 60
-        let secs = Int(totalSeconds) % 60
-        let frames = Int((totalSeconds - floor(totalSeconds)) * fps)
-        return String(format: "%02d:%02d:%02d", mins, secs, frames)
+    private func quickActionTile(_ title: String, subtitle: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(color)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text(subtitle)
+                        .font(.system(size: 9))
+                        .foregroundStyle(AETheme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(8)
+            .background(AETheme.panelDark, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.35), lineWidth: 0.8))
+        }
     }
+
+    // MARK: - Toast Notification
 
     private func toastBanner(text: String, isError: Bool, dismiss: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.caption)
                 .foregroundStyle(isError ? .yellow : .green)
             Text(text)
-                .font(.caption.weight(.medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.white)
-                .lineLimit(2)
+                .lineLimit(1)
             Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.white.opacity(0.7))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(isError ? Color.red.opacity(0.6) : Color.white.opacity(0.15), lineWidth: 1))
-        .padding(.top, 52)
-        .padding(.horizontal, 16)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.black.opacity(0.82), in: Capsule())
+        .overlay(Capsule().stroke(isError ? Color.red.opacity(0.7) : AETheme.blue.opacity(0.6), lineWidth: 1))
+        .padding(.top, 38)
     }
 }

@@ -11,9 +11,10 @@ struct ProjectsHomeView: View {
     @State private var renameDraft: String = ""
     @State private var projectToDelete: SavedProject?
 
-    private let bg = Color(red: 0.055, green: 0.06, blue: 0.08)
-    private let cardBg = Color(red: 0.105, green: 0.11, blue: 0.145)
+    private let bg = AETheme.chrome
+    private let cardBg = AETheme.panel
     private let columns = [
+        GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
     ]
@@ -34,8 +35,8 @@ struct ProjectsHomeView: View {
                     .padding(.bottom, 32)
                 }
             }
-            .navigationTitle("مشاريعي")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationTitle("مشاريعي — EffectCraft")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
