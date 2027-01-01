@@ -219,8 +219,95 @@ private func runAllTests() async {
     await secondController.bakeActiveLayerToEngine()
     expect(bridge.bakedLayers == [10], "Explicit bake should invoke adapter for layer 10")
 
-    // Cleanup temp sidecar directory
+    // 8. Phase 2: Dynamic Effect Parameter Track Keyframing & Custom Bezier Curves
+    let blurTrack = EffectParameterTrack(
+        effectUid: 901,
+        effectName: "Gaussian Blur",
+        paramName: "Blurriness",
+        paramPath: "effects/Gaussian Blur/blurriness",
+        minValue: 0,
+        maxValue: 200,
+        dragStep: 1.0,
+        baseValue: 0.0
+    )
+    secondController.ensureEffectTrack(blurTrack)
+    let fxK0 = secondController.addEffectKeyframe(paramPath: blurTrack.paramPath, atTime: 0.0, value: 0.0, interpolation: .linear)
+    let fxK1 = secondController.addEffectKeyframe(paramPath: blurTrack.paramPath, atTime: 1.0, value: 100.0, interpolation: .linear)
+    expect(fxK0 != nil && fxK1 != nil, "Should add keyframes to dynamic EffectParameterTrack")
+
+    if let doc = secondController.activeDocument, let savedFxTrack = doc.effectTrack(for: blurTrack.paramPath) {
+        expectApprox(KeyframeCurveEvaluator.evaluate(effectTrack: savedFxTrack, at: 0.5), 50.0, "EffectParameterTrack linear midpoint should be 50.0")
+    } else {
+        expect(false, "Expected effect track in LayerAnimationDocument")
+    }
+
+    if let k0Id = fxK0?.id {
+        secondController.updateEffectBezierHandles(
+            keyframeId: k0Id,
+            paramPath: blurTrack.paramPath,
+            outTangent: BezierTangent(dx: 0.25, dy: 1.3)
+        )
+        let edited = secondController.activeDocument?.effectTrack(for: blurTrack.paramPath)?.keyframes.first(where: { $0.id == k0Id })
+        expect(edited?.interpolation == .customBezier, "Effect Bezier handle edit switches to customBezier")
+    }
+
+    // Undo/Redo works safely on EffectParameterTracks too
+    secondController.undo()
+    let reverted = secondController.activeDocument?.effectTrack(for: blurTrack.paramPath)?.keyframes.first(where: { $0.id == fxK0?.id })
+    expect(reverted?.interpolation == .linear, "Undo should restore effect keyframe interpolation")
+
+    // 9. Phase 2: 14 Categories & 31 Priority Effects Registry
+    expect(EffectCategory.allCases.count == 14, "Must expose all 14 Phase 2 effect categories")
+    expect(PriorityEffectEntry.all.count == 31, "Must include all 31 Phase 2 priority effects")
+    expect(EffectCategory.resolve(effectId: "ec.stylize.glow", name: "Glow", rawCategory: "Stylize") == .glowAndLighting, "Glow maps to Glow & Lighting")
+    expect(EffectCategory.resolve(effectId: "ec.color.lumetri", name: "Color Grading", rawCategory: "Color Correction") == .colorGrading, "Color Grading maps to Color Grading")
+    expect(EffectCategory.resolve(effectId: "ec.distort.transform", name: "Transform", rawCategory: "Distort") == .transform, "Transform maps to Transform")
+
+    // 10. Phase 2: EffectPresetStore (Built-in + Custom Save + Export/Import + Delete)
+    let presetTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ec_preset_tests_\(UUID().uuidString)", isDirectory: true)
+    let presetStore = EffectPresetStore(storageDirectory: presetTmpDir)
+    expect(presetStore.builtInPresets.count >= 12, "Should provide at least 12 built-in professional presets")
+    expect(presetStore.builtInPresets.contains(where: \.hasKeyframes), "Built-in presets should include animated keyframed presets")
+
+    let customPreset = EffectPreset(
+        name: "My Custom Glow Look",
+        category: .glowAndLighting,
+        description: "Test custom preset with keyframes",
+        items: [
+            EffectPresetItem(
+                effectId: "ec.stylize.glow",
+                displayName: "Glow",
+                parameters: [
+                    EffectPresetParameter(
+                        matchPath: "intensity",
+                        value: .number(1.5),
+                        keyframes: [
+                            EffectPresetKeyframe(time: 0.0, value: .number(0.5), interpolation: .easeInOut),
+                            EffectPresetKeyframe(time: 1.0, value: .number(2.0), interpolation: .easeInOut),
+                        ]
+                    )
+                ]
+            )
+        ]
+    )
+    let savedURL = presetStore.saveCustomPreset(customPreset)
+    expect(savedURL != nil, "Custom preset should save to disk")
+    expect(presetStore.customPresets.count == 1, "Custom presets list should reload with saved preset")
+
+    if let exportedURL = presetStore.exportPresetToTempFile(customPreset) {
+        presetStore.deleteCustomPreset(customPreset)
+        expect(presetStore.customPresets.isEmpty, "Deleting custom preset removes it from store")
+        let reimported = presetStore.importPreset(from: exportedURL)
+        expect(reimported?.name == "My Custom Glow Look", "Importing exported .ecpreset.json restores preset name")
+        expect(reimported?.hasKeyframes == true, "Imported preset preserves keyframes")
+        try? FileManager.default.removeItem(at: exportedURL)
+    } else {
+        expect(false, "Expected exported preset URL")
+    }
+
+    // Cleanup temp directories
     try? FileManager.default.removeItem(at: bridge.tempSidecarDir)
+    try? FileManager.default.removeItem(at: presetTmpDir)
 
     print("KeyframeTimelineTests summary: \(passedTests) passed, \(failedTests) failed")
     if failedTests > 0 {

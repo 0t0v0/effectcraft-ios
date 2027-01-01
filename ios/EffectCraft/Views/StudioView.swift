@@ -9,7 +9,8 @@ private enum AEWorkspaceLayout: String, CaseIterable, Identifiable {
 }
 
 private enum AELeftPanelTab: String, CaseIterable, Identifiable {
-    case effectControls = "التحكم والخصائص"
+    case effectControls = "التأثيرات FX"
+    case layerProps = "الطبقة"
     case project = "المشروع"
 
     var id: String { rawValue }
@@ -37,6 +38,7 @@ struct StudioView: View {
     @State private var showGraphEditor = false
     @State private var showKeyframeWorkspace = false
     @StateObject private var keyframeController = KeyframeTimelineController()
+    @StateObject private var presetStore = EffectPresetStore()
 
     var body: some View {
         GeometryReader { geo in
@@ -423,6 +425,23 @@ struct StudioView: View {
 
             switch leftTab {
             case .effectControls:
+                EffectControlsPanelView(
+                    presetStore: presetStore,
+                    onOpenEffectsBrowser: {
+                        showRightPanel = true
+                        rightTab = .effects
+                        if workspace == .viewerFocus { workspace = .standard }
+                    },
+                    onOpenInKeyframeEditor: { track in
+                        let bridge = EffectCraftKeyframeAdapter(engine: engine)
+                        keyframeController.attach(bridge: bridge)
+                        if let track {
+                            keyframeController.ensureEffectTrack(track)
+                        }
+                        showKeyframeWorkspace = true
+                    }
+                )
+            case .layerProps:
                 LayerInspectorView(
                     onOpenEffects: {
                         showRightPanel = true
@@ -664,7 +683,7 @@ struct StudioView: View {
 
             switch rightTab {
             case .effects:
-                EffectsBrowserView {
+                EffectsBrowserView(presetStore: presetStore) {
                     showLeftPanel = true
                     leftTab = .effectControls
                 }

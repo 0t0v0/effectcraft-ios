@@ -191,3 +191,245 @@ fn swift_json_schema_contract_all_demo_layers_and_effects() {
     println!("VALIDATED {} DEMO LAYERS AND {} EFFECTS", layers.len(), arr.len());
 }
 
+#[test]
+fn phase2_all_31_priority_effects_exist_and_render() {
+    let session = IosSession::new(false);
+    session
+        .execute(
+            "comp.new",
+            json!({
+                "name": "Effects Audit",
+                "width": 160,
+                "height": 90,
+                "frameRate": 30,
+                "duration": 2.0,
+                "background": "#101828"
+            }),
+        )
+        .expect("create comp");
+
+    let catalog = session.list_effects(None).expect("list effects");
+    let catalog_ids: std::collections::HashSet<String> = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["id"].as_str().map(String::from))
+        .collect();
+
+    let priority_31 = [
+        // Color
+        "ec.color.exposure",
+        "ec.color.brightnesscontrast",
+        "ec.color.levels",
+        "ec.color.curves",
+        "ec.color.huesaturation",
+        "ec.color.colorbalance",
+        "ec.color.lumetri",
+        "ec.color.vibrance",
+        "ec.utility.applylut",
+        // Blur & Sharpen
+        "ec.blur.gaussian",
+        "ec.blur.directional",
+        "ec.blur.radial",
+        "ec.time.ccforcemotionblur",
+        "ec.blur.sharpen",
+        // Glow & Lighting
+        "ec.stylize.glow",
+        "ec.vr.glow",
+        "ec.stylize.ccvignette",
+        "ec.generate.cclightrays",
+        "ec.generate.lensflare",
+        // Distortion & Transform
+        "ec.distort.displacementmap",
+        "ec.distort.wavewarp",
+        "ec.distort.turbulentdisplace",
+        "ec.distort.ripple",
+        "ec.distort.cclens",
+        "ec.distort.transform",
+        // Stylize & Noise
+        "ec.stylize.posterize",
+        "ec.stylize.mosaic",
+        "ec.stylize.findedges",
+        "ec.noise.noise",
+        "ec.noise.addgrain",
+        "ec.vr.chromaticaberrations",
+    ];
+
+    session
+        .execute("layer.newSolid", json!({"name": "Subject", "color": "#3b82f6", "width": 120, "height": 60}))
+        .expect("create solid");
+
+    for fx_id in priority_31 {
+        assert!(catalog_ids.contains(fx_id), "Priority effect missing from engine catalog: {fx_id}");
+        session
+            .execute("effect.apply", json!({"effect": fx_id}))
+            .unwrap_or_else(|e| panic!("Failed to apply {fx_id}: {e}"));
+        let frame = session.render_frame(0, 0.2, 160, false).unwrap_or_else(|e| panic!("Failed to render {fx_id}: {e}"));
+        assert_eq!(frame.width, 160);
+        assert_eq!(frame.height, 90);
+        assert_eq!(frame.rgba.len(), (160 * 90 * 4) as usize);
+        session.execute("effect.removeAll", json!({})).expect("clear effects between checks");
+    }
+}
+
+#[test]
+fn phase2_effect_chaining_stack_ops_animated_params_and_project_persistence() {
+    let session = IosSession::new(false);
+    session
+        .execute(
+            "comp.new",
+            json!({
+                "name": "FX Chain Test",
+                "width": 192,
+                "height": 108,
+                "frameRate": 30,
+                "duration": 2.0,
+                "background": "#0a0c12"
+            }),
+        )
+        .expect("comp");
+
+    let layer_a = session
+        .execute("layer.newSolid", json!({"name": "Layer A", "color": "#ef4444", "width": 100, "height": 60}))
+        .expect("layer A")["layer"]
+        .as_u64()
+        .unwrap();
+    let layer_b = session
+        .execute("layer.newSolid", json!({"name": "Layer B", "color": "#22c55e", "width": 60, "height": 40}))
+        .expect("layer B")["layer"]
+        .as_u64()
+        .unwrap();
+
+    // Select Layer A and chain 3 real effects
+    session.execute("layer.select", json!({"layers": [layer_a]})).expect("select A");
+    session.execute("effect.apply", json!({"effect": "ec.color.exposure"})).expect("apply exposure");
+    session.execute("effect.apply", json!({"effect": "ec.blur.gaussian"})).expect("apply blur");
+    session.execute("effect.apply", json!({"effect": "ec.stylize.glow"})).expect("apply glow");
+
+    let snap = session.snapshot().expect("snap");
+    let fx_children = snap["selectedLayerTree"]["properties"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"].as_str().map(|s| s.eq_ignore_ascii_case("effects")).unwrap_or(false))
+        .expect("effects group")["children"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(fx_children.len(), 3, "expected 3 chained effects on Layer A");
+
+    let exposure_uid = fx_children[0]["uid"].as_u64().unwrap();
+    let blur_uid = fx_children[1]["uid"].as_u64().unwrap();
+    let glow_uid = fx_children[2]["uid"].as_u64().unwrap();
+
+    // Reorder Glow to index 1 (first in chain)
+    session
+        .execute("effect.reorder", json!({"layer": layer_a, "effect": glow_uid, "index": 1}))
+        .expect("reorder glow");
+
+    // Bypass Exposure
+    session
+        .execute("effect.toggle", json!({"layer": layer_a, "effect": exposure_uid, "value": false}))
+        .expect("bypass exposure");
+
+    // Duplicate Glow
+    session
+        .execute("effect.duplicate", json!({"layer": layer_a, "effect": glow_uid}))
+        .expect("duplicate glow");
+
+    // Copy Blur and Paste onto Layer B
+    session
+        .execute("effect.copy", json!({"layer": layer_a, "effect": blur_uid}))
+        .expect("copy blur");
+    session
+        .execute("effect.paste", json!({"layers": [layer_b]}))
+        .expect("paste blur to Layer B");
+
+    // Animate Gaussian Blur blurriness with keyframes at t=0.0 (0px) and t=0.5 (40px)
+    let snap_after = session.snapshot().expect("snap after ops");
+    let blur_node = snap_after["selectedLayerTree"]["properties"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"].as_str().map(|s| s.eq_ignore_ascii_case("effects")).unwrap_or(false))
+        .unwrap()["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["uid"].as_u64() == Some(blur_uid))
+        .expect("find blur node");
+    let blurriness_path = blur_node["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["match"].as_str() == Some("blurriness") || p["name"].as_str() == Some("Blurriness"))
+        .expect("find blurriness param")["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    session
+        .execute(
+            "prop.addKey",
+            json!({"layer": layer_a, "path": blurriness_path, "time": 0.0, "timeBase": "comp", "value": 0.0}),
+        )
+        .expect("add blur key 0s");
+    session
+        .execute(
+            "prop.addKey",
+            json!({"layer": layer_a, "path": blurriness_path, "time": 0.5, "timeBase": "comp", "value": 40.0}),
+        )
+        .expect("add blur key 0.5s");
+
+    let f0 = session.render_frame(0, 0.0, 192, false).expect("render t=0");
+    let f1 = session.render_frame(0, 0.5, 192, false).expect("render t=0.5");
+    assert_ne!(f0.rgba, f1.rgba, "animated Gaussian Blur keyframes must visually change rendered frame");
+
+    // Save project to disk and reopen in a brand-new session to verify full persistence
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let proj_path = tmp.path().join("phase2_fx_test.ecproj");
+    session
+        .execute("file.saveAs", json!({"path": proj_path.to_str().unwrap()}))
+        .expect("save project");
+
+    let reopened = IosSession::new(false);
+    reopened
+        .execute("file.open", json!({"path": proj_path.to_str().unwrap()}))
+        .expect("reopen saved project");
+    reopened.execute("layer.select", json!({"layers": [layer_a]})).expect("select A after reopen");
+
+    let reopened_snap = reopened.snapshot().expect("reopened snap");
+    let reopened_fx = reopened_snap["selectedLayerTree"]["properties"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"].as_str().map(|s| s.eq_ignore_ascii_case("effects")).unwrap_or(false))
+        .expect("reopened effects group")["children"]
+        .as_array()
+        .unwrap();
+
+    assert_eq!(reopened_fx.len(), 4, "reopened Layer A should preserve all 4 effects (Exposure + Blur + 2x Glow)");
+    let reopened_blur = reopened_fx
+        .iter()
+        .find(|e| e["effect"].as_str() == Some("ec.blur.gaussian"))
+        .expect("reopened Gaussian Blur");
+    let reopened_blur_param = reopened_blur["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["match"].as_str() == Some("blurriness"))
+        .expect("reopened blurriness param");
+    assert_eq!(
+        reopened_blur_param["keys"].as_array().map(Vec::len),
+        Some(2),
+        "reopened project must preserve effect parameter keyframes"
+    );
+
+    let reopened_exp = reopened_fx
+        .iter()
+        .find(|e| e["effect"].as_str() == Some("ec.color.exposure"))
+        .expect("reopened Exposure");
+    assert_eq!(reopened_exp["enabled"].as_bool(), Some(false), "reopened project must preserve bypassed effect state");
+}
+
+

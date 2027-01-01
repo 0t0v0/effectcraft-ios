@@ -88,13 +88,25 @@ public final class KeyframeTimelineController: ObservableObject {
         return KeyframeCurveEvaluator.evaluate(document: doc, at: currentTime)
     }
 
-    /// Returns all currently selected keyframes in the active layer along with their property channel.
+    /// Returns all currently selected Transform keyframes in the active layer.
     public var selectedKeyframes: [(property: AnimatableProperty, keyframe: TimelineKeyframe)] {
         guard let doc = activeDocument else { return [] }
         var out: [(AnimatableProperty, TimelineKeyframe)] = []
         for prop in AnimatableProperty.allCases {
             for kf in doc.track(for: prop).keyframes where selectedKeyframeIds.contains(kf.id) {
                 out.append((prop, kf))
+            }
+        }
+        return out
+    }
+
+    /// Returns all currently selected Effect Parameter keyframes in the active layer.
+    public var selectedEffectKeyframes: [(track: EffectParameterTrack, keyframe: TimelineKeyframe)] {
+        guard let doc = activeDocument else { return [] }
+        var out: [(EffectParameterTrack, TimelineKeyframe)] = []
+        for track in doc.effectTracks {
+            for kf in track.keyframes where selectedKeyframeIds.contains(kf.id) {
+                out.append((track, kf))
             }
         }
         return out
@@ -136,12 +148,21 @@ public final class KeyframeTimelineController: ObservableObject {
 
         // Ensure every layer has an independent animation document seeded non-destructively.
         for layer in engineLayers {
+            let liveFxTracks = bridge.readEffectParameterTracks(layerId: layer.id)
             if var existing = documentsByLayer[layer.id] {
                 existing.layerName = layer.name
+                if !liveFxTracks.isEmpty {
+                    existing.effectTracks = mergeEffectTracks(existing: existing.effectTracks, incoming: liveFxTracks)
+                }
                 documentsByLayer[layer.id] = existing
             } else {
                 let initial = bridge.readInitialPropertyValues(layerId: layer.id)
-                var doc = LayerAnimationDocument(layerId: layer.id, layerName: layer.name, initialValues: initial)
+                var doc = LayerAnimationDocument(
+                    layerId: layer.id,
+                    layerName: layer.name,
+                    initialValues: initial,
+                    effectTracks: liveFxTracks
+                )
                 let existingKeys = bridge.readExistingEngineKeyframes(layerId: layer.id)
                 for (prop, keys) in existingKeys where !keys.isEmpty {
                     var track = doc.track(for: prop)
@@ -161,6 +182,23 @@ public final class KeyframeTimelineController: ObservableObject {
         } else if selectedLayerId == nil || !engineLayers.contains(where: { $0.id == selectedLayerId }) {
             selectedLayerId = engineLayers.first?.id
         }
+    }
+
+    private func mergeEffectTracks(existing: [EffectParameterTrack], incoming: [EffectParameterTrack]) -> [EffectParameterTrack] {
+        let existingByPath = Dictionary(uniqueKeysWithValues: existing.map { ($0.paramPath, $0) })
+        var merged: [EffectParameterTrack] = []
+        for var inc in incoming {
+            if let prev = existingByPath[inc.paramPath] {
+                // Preserve user-edited keyframes & Bezier handles if present
+                if !prev.keyframes.isEmpty {
+                    inc.keyframes = prev.keyframes
+                }
+                inc.isVisibleInGraph = prev.isVisibleInGraph
+                inc.isMuted = prev.isMuted
+            }
+            merged.append(inc)
+        }
+        return merged
     }
 
     public func selectLayer(_ layerId: UInt64) {
@@ -268,9 +306,10 @@ public final class KeyframeTimelineController: ObservableObject {
 
     public func jumpToNextKeyframe() {
         guard let doc = activeDocument else { return }
-        let allTimes = doc.orderedTracks
-            .flatMap { $0.keyframes.map(\.time) }
-            .sorted()
+        let allTimes = (
+            doc.orderedTracks.flatMap { $0.keyframes.map(\.time) }
+            + doc.effectTracks.flatMap { $0.keyframes.map(\.time) }
+        ).sorted()
         let eps = 0.5 / max(1.0, fps)
         if let next = allTimes.first(where: { $0 > currentTime + eps }) {
             scrub(toTime: next, snap: false)
@@ -279,9 +318,10 @@ public final class KeyframeTimelineController: ObservableObject {
 
     public func jumpToPreviousKeyframe() {
         guard let doc = activeDocument else { return }
-        let allTimes = doc.orderedTracks
-            .flatMap { $0.keyframes.map(\.time) }
-            .sorted()
+        let allTimes = (
+            doc.orderedTracks.flatMap { $0.keyframes.map(\.time) }
+            + doc.effectTracks.flatMap { $0.keyframes.map(\.time) }
+        ).sorted()
         let eps = 0.5 / max(1.0, fps)
         if let prev = allTimes.last(where: { $0 < currentTime - eps }) {
             scrub(toTime: prev, snap: false)
@@ -480,7 +520,9 @@ public final class KeyframeTimelineController: ObservableObject {
         if let property {
             selectedKeyframeIds = Set(doc.track(for: property).keyframes.map(\.id))
         } else {
-            selectedKeyframeIds = Set(doc.orderedTracks.flatMap { $0.keyframes.map(\.id) })
+            let transformIds = doc.orderedTracks.flatMap { $0.keyframes.map(\.id) }
+            let effectIds = doc.effectTracks.flatMap { $0.keyframes.map(\.id) }
+            selectedKeyframeIds = Set(transformIds + effectIds)
         }
     }
 
@@ -506,7 +548,207 @@ public final class KeyframeTimelineController: ObservableObject {
         }
     }
 
-    /// Moves all currently selected keyframes by `(deltaTime, deltaValue)`.
+    // MARK: - Effect Parameter Keyframe CRUD (Unified with Keyframe Timeline & Bezier Graph)
+
+    public func effectKeyframeAtPlayhead(for paramPath: String) -> TimelineKeyframe? {
+        guard let doc = activeDocument, let track = doc.effectTrack(for: paramPath) else { return nil }
+        let tol = 0.5 / max(1.0, fps)
+        return track.keyframes.first(where: { abs($0.time - currentTime) <= tol })
+    }
+
+    /// Registers or reveals a numeric effect parameter track on the active layer so it is
+    /// immediately editable in the Dope Sheet and Bezier Graph Editor.
+    public func ensureEffectTrack(_ track: EffectParameterTrack) {
+        guard let lid = selectedLayerId, var doc = documentsByLayer[lid] else { return }
+        if let idx = doc.effectTracks.firstIndex(where: { $0.paramPath == track.paramPath }) {
+            doc.effectTracks[idx].isVisibleInGraph = true
+        } else {
+            var copy = track
+            copy.isVisibleInGraph = true
+            copy.colorIndex = doc.effectTracks.count
+            doc.effectTracks.append(copy)
+        }
+        documentsByLayer[lid] = doc
+    }
+
+    @discardableResult
+    public func addEffectKeyframe(
+        paramPath: String,
+        atTime rawTime: Double? = nil,
+        value rawValue: Double? = nil,
+        interpolation: KeyframeInterpolation = .easeInOut
+    ) -> TimelineKeyframe? {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let tIdx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return nil }
+
+        var track = doc.effectTracks[tIdx]
+        let t0 = rawTime ?? currentTime
+        let targetTime = snapToFrame
+            ? KeyframeCurveEvaluator.snapToFrame(t0, fps: fps, duration: duration)
+            : min(max(0.0, t0), duration)
+        let evaluated = rawValue ?? KeyframeCurveEvaluator.evaluate(effectTrack: track, at: targetTime)
+        let clampedVal = track.clamp(evaluated)
+        let tol = 0.45 / max(1.0, fps)
+
+        var created: TimelineKeyframe?
+        recordUndoableEdit(label: "إضافة كي فريم \(track.paramName)") {
+            if let existingIdx = track.keyframes.firstIndex(where: { abs($0.time - targetTime) <= tol }) {
+                track.keyframes[existingIdx].value = clampedVal
+                created = track.keyframes[existingIdx]
+            } else {
+                let kf = TimelineKeyframe(time: targetTime, value: clampedVal, interpolation: interpolation)
+                track.keyframes.append(kf)
+                track.sortKeyframes()
+                created = kf
+            }
+            track.isVisibleInGraph = true
+            doc.effectTracks[tIdx] = track
+            documentsByLayer[lid] = doc
+            if let kf = created {
+                selectedKeyframeIds = [kf.id]
+            }
+        }
+        return created
+    }
+
+    public func toggleEffectKeyframeAtPlayhead(paramPath: String) {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let tIdx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return }
+
+        let tol = 0.5 / max(1.0, fps)
+        var track = doc.effectTracks[tIdx]
+        if let idx = track.keyframes.firstIndex(where: { abs($0.time - currentTime) <= tol }) {
+            let removedId = track.keyframes[idx].id
+            recordUndoableEdit(label: "حذف كي فريم \(track.paramName)") {
+                track.keyframes.remove(at: idx)
+                doc.effectTracks[tIdx] = track
+                documentsByLayer[lid] = doc
+                selectedKeyframeIds.remove(removedId)
+            }
+        } else {
+            _ = addEffectKeyframe(paramPath: paramPath, atTime: currentTime, value: nil, interpolation: .easeInOut)
+        }
+    }
+
+    public func setLiveEffectValue(paramPath: String, value rawValue: Double) {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let tIdx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return }
+
+        var track = doc.effectTracks[tIdx]
+        let clamped = track.clamp(rawValue)
+        let tol = 0.5 / max(1.0, fps)
+
+        recordUndoableEdit(label: "تعديل \(track.paramName)") {
+            if track.keyframes.isEmpty {
+                track.baseValue = clamped
+            } else if let idx = track.keyframes.firstIndex(where: { abs($0.time - currentTime) <= tol }) {
+                track.keyframes[idx].value = clamped
+            } else {
+                let targetTime = snapToFrame
+                    ? KeyframeCurveEvaluator.snapToFrame(currentTime, fps: fps, duration: duration)
+                    : currentTime
+                let kf = TimelineKeyframe(time: targetTime, value: clamped, interpolation: .easeInOut)
+                track.keyframes.append(kf)
+                track.sortKeyframes()
+                selectedKeyframeIds = [kf.id]
+            }
+            doc.effectTracks[tIdx] = track
+            documentsByLayer[lid] = doc
+        }
+    }
+
+    public func setEffectKeyframePosition(
+        id: UUID,
+        paramPath: String,
+        time rawTime: Double,
+        value rawValue: Double? = nil,
+        snap: Bool? = nil
+    ) {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let tIdx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return }
+
+        var track = doc.effectTracks[tIdx]
+        guard let idx = track.keyframes.firstIndex(where: { $0.id == id }) else { return }
+
+        let shouldSnap = snap ?? snapToFrame
+        let clampedT = min(max(0.0, rawTime), duration)
+        let finalT = shouldSnap ? KeyframeCurveEvaluator.snapToFrame(clampedT, fps: fps, duration: duration) : clampedT
+
+        recordUndoableEdit(label: "تعديل كي فريم \(track.paramName)") {
+            track.keyframes[idx].time = finalT
+            if let rawValue {
+                track.keyframes[idx].value = track.clamp(rawValue)
+            }
+            track.sortKeyframes()
+            doc.effectTracks[tIdx] = track
+            documentsByLayer[lid] = doc
+        }
+    }
+
+    public func updateEffectBezierHandles(
+        keyframeId: UUID,
+        paramPath: String,
+        inTangent: BezierTangent? = nil,
+        outTangent: BezierTangent? = nil
+    ) {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let tIdx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return }
+
+        var track = doc.effectTracks[tIdx]
+        guard let idx = track.keyframes.firstIndex(where: { $0.id == keyframeId }) else { return }
+
+        recordUndoableEdit(label: "تعديل مقابض Bezier \(track.paramName)") {
+            var kf = track.keyframes[idx]
+            kf.interpolation = .customBezier
+            if let inT = inTangent {
+                kf.inTangent = BezierTangent(dx: inT.dx, dy: inT.dy)
+                if kf.tangentsLinked && outTangent == nil {
+                    kf.outTangent = BezierTangent(dx: inT.dx, dy: inT.dy)
+                }
+            }
+            if let outT = outTangent {
+                kf.outTangent = BezierTangent(dx: outT.dx, dy: outT.dy)
+                if kf.tangentsLinked && inTangent == nil {
+                    kf.inTangent = BezierTangent(dx: outT.dx, dy: outT.dy)
+                }
+            }
+            track.keyframes[idx] = kf
+            doc.effectTracks[tIdx] = track
+            documentsByLayer[lid] = doc
+        }
+    }
+
+    public func toggleEffectTrackVisibility(_ paramPath: String) {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let idx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return }
+        doc.effectTracks[idx].isVisibleInGraph.toggle()
+        documentsByLayer[lid] = doc
+    }
+
+    public func toggleEffectTrackMute(_ paramPath: String) {
+        guard let lid = selectedLayerId,
+              var doc = documentsByLayer[lid],
+              let idx = doc.effectTracks.firstIndex(where: { $0.paramPath == paramPath })
+        else { return }
+        recordUndoableEdit(label: "كتم/تفعيل \(doc.effectTracks[idx].paramName)") {
+            doc.effectTracks[idx].isMuted.toggle()
+            documentsByLayer[lid] = doc
+        }
+    }
+
+    /// Moves all currently selected keyframes (Transform + Effect tracks) by `(deltaTime, deltaValue)`.
     public func moveSelectedKeyframes(
         deltaTime: Double,
         deltaValue: Double = 0.0,
@@ -532,6 +774,23 @@ public final class KeyframeTimelineController: ObservableObject {
                 if changed {
                     track.sortKeyframes()
                     doc.tracks[prop] = track
+                }
+            }
+            for tIdx in doc.effectTracks.indices {
+                var changed = false
+                for kIdx in doc.effectTracks[tIdx].keyframes.indices where selectedKeyframeIds.contains(doc.effectTracks[tIdx].keyframes[kIdx].id) {
+                    let rawT = min(max(0.0, doc.effectTracks[tIdx].keyframes[kIdx].time + deltaTime), duration)
+                    doc.effectTracks[tIdx].keyframes[kIdx].time = shouldSnap
+                        ? KeyframeCurveEvaluator.snapToFrame(rawT, fps: fps, duration: duration)
+                        : rawT
+                    if abs(deltaValue) > 1e-9 {
+                        let clamped = doc.effectTracks[tIdx].clamp(doc.effectTracks[tIdx].keyframes[kIdx].value + deltaValue)
+                        doc.effectTracks[tIdx].keyframes[kIdx].value = clamped
+                    }
+                    changed = true
+                }
+                if changed {
+                    doc.effectTracks[tIdx].sortKeyframes()
                 }
             }
             documentsByLayer[lid] = doc
@@ -577,6 +836,11 @@ public final class KeyframeTimelineController: ObservableObject {
                 }
                 if changed {
                     doc.tracks[prop] = track
+                }
+            }
+            for tIdx in doc.effectTracks.indices {
+                for kIdx in doc.effectTracks[tIdx].keyframes.indices where selectedKeyframeIds.contains(doc.effectTracks[tIdx].keyframes[kIdx].id) {
+                    doc.effectTracks[tIdx].keyframes[kIdx].applyInterpolationPreset(interpolation)
                 }
             }
             documentsByLayer[lid] = doc
@@ -631,6 +895,11 @@ public final class KeyframeTimelineController: ObservableObject {
                     doc.tracks[prop] = track
                 }
             }
+            for tIdx in doc.effectTracks.indices {
+                for kIdx in doc.effectTracks[tIdx].keyframes.indices where selectedKeyframeIds.contains(doc.effectTracks[tIdx].keyframes[kIdx].id) {
+                    doc.effectTracks[tIdx].keyframes[kIdx].tangentsLinked.toggle()
+                }
+            }
             documentsByLayer[lid] = doc
         }
     }
@@ -664,6 +933,26 @@ public final class KeyframeTimelineController: ObservableObject {
                 track.sortKeyframes()
                 doc.tracks[prop] = track
             }
+            for tIdx in doc.effectTracks.indices {
+                let toDuplicate = doc.effectTracks[tIdx].keyframes.filter { selectedKeyframeIds.contains($0.id) }
+                guard !toDuplicate.isEmpty else { continue }
+                for kf in toDuplicate {
+                    let targetT = min(max(0.0, kf.time + dt), duration)
+                    let snappedT = snapToFrame ? KeyframeCurveEvaluator.snapToFrame(targetT, fps: fps, duration: duration) : targetT
+                    let copy = TimelineKeyframe(
+                        id: UUID(),
+                        time: snappedT,
+                        value: kf.value,
+                        interpolation: kf.interpolation,
+                        inTangent: kf.inTangent,
+                        outTangent: kf.outTangent,
+                        tangentsLinked: kf.tangentsLinked
+                    )
+                    doc.effectTracks[tIdx].keyframes.append(copy)
+                    createdIds.insert(copy.id)
+                }
+                doc.effectTracks[tIdx].sortKeyframes()
+            }
             documentsByLayer[lid] = doc
             selectedKeyframeIds = createdIds
         }
@@ -672,12 +961,16 @@ public final class KeyframeTimelineController: ObservableObject {
     }
 
     public func copySelectedKeyframes() {
-        let selected = selectedKeyframes
-        guard !selected.isEmpty else { return }
-        let anchorTime = selected.map(\.keyframe.time).min() ?? 0.0
-        let items = selected.map { pair in
+        let selectedT = selectedKeyframes
+        let selectedFx = selectedEffectKeyframes
+        guard !selectedT.isEmpty || !selectedFx.isEmpty else { return }
+
+        let allTimes = selectedT.map(\.keyframe.time) + selectedFx.map(\.keyframe.time)
+        let anchorTime = allTimes.min() ?? 0.0
+        var items: [CopiedKeyframeItem] = selectedT.map { pair in
             CopiedKeyframeItem(
                 property: pair.property,
+                effectParamPath: nil,
                 relativeTime: pair.keyframe.time - anchorTime,
                 value: pair.keyframe.value,
                 interpolation: pair.keyframe.interpolation,
@@ -686,6 +979,18 @@ public final class KeyframeTimelineController: ObservableObject {
                 tangentsLinked: pair.keyframe.tangentsLinked
             )
         }
+        items.append(contentsOf: selectedFx.map { pair in
+            CopiedKeyframeItem(
+                property: nil,
+                effectParamPath: pair.track.paramPath,
+                relativeTime: pair.keyframe.time - anchorTime,
+                value: pair.keyframe.value,
+                interpolation: pair.keyframe.interpolation,
+                inTangent: pair.keyframe.inTangent,
+                outTangent: pair.keyframe.outTangent,
+                tangentsLinked: pair.keyframe.tangentsLinked
+            )
+        })
         clipboard = KeyframeClipboardPayload(items: items)
         statusBanner = "تم نسخ \(items.count) كي فريم"
     }
@@ -703,39 +1008,70 @@ public final class KeyframeTimelineController: ObservableObject {
 
         recordUndoableEdit(label: "لصق الكي فريم") {
             for item in payload.items {
-                let targetProp = overrideProperty ?? item.property
-                var track = doc.track(for: targetProp)
                 let rawT = min(max(0.0, currentTime + item.relativeTime), duration)
                 let finalT = snapToFrame ? KeyframeCurveEvaluator.snapToFrame(rawT, fps: fps, duration: duration) : rawT
-                let val = targetProp.clamp(item.value)
 
-                if let existingIdx = track.keyframes.firstIndex(where: { abs($0.time - finalT) <= tol }) {
-                    let updated = TimelineKeyframe(
-                        id: track.keyframes[existingIdx].id,
-                        time: finalT,
-                        value: val,
-                        interpolation: item.interpolation,
-                        inTangent: item.inTangent,
-                        outTangent: item.outTangent,
-                        tangentsLinked: item.tangentsLinked
-                    )
-                    track.keyframes[existingIdx] = updated
-                    pastedIds.insert(updated.id)
-                } else {
-                    let fresh = TimelineKeyframe(
-                        id: UUID(),
-                        time: finalT,
-                        value: val,
-                        interpolation: item.interpolation,
-                        inTangent: item.inTangent,
-                        outTangent: item.outTangent,
-                        tangentsLinked: item.tangentsLinked
-                    )
-                    track.keyframes.append(fresh)
-                    pastedIds.insert(fresh.id)
+                if let targetProp = overrideProperty ?? item.property {
+                    var track = doc.track(for: targetProp)
+                    let val = targetProp.clamp(item.value)
+                    if let existingIdx = track.keyframes.firstIndex(where: { abs($0.time - finalT) <= tol }) {
+                        let updated = TimelineKeyframe(
+                            id: track.keyframes[existingIdx].id,
+                            time: finalT,
+                            value: val,
+                            interpolation: item.interpolation,
+                            inTangent: item.inTangent,
+                            outTangent: item.outTangent,
+                            tangentsLinked: item.tangentsLinked
+                        )
+                        track.keyframes[existingIdx] = updated
+                        pastedIds.insert(updated.id)
+                    } else {
+                        let fresh = TimelineKeyframe(
+                            id: UUID(),
+                            time: finalT,
+                            value: val,
+                            interpolation: item.interpolation,
+                            inTangent: item.inTangent,
+                            outTangent: item.outTangent,
+                            tangentsLinked: item.tangentsLinked
+                        )
+                        track.keyframes.append(fresh)
+                        pastedIds.insert(fresh.id)
+                    }
+                    track.sortKeyframes()
+                    doc.tracks[targetProp] = track
+                } else if let fxPath = item.effectParamPath,
+                          let tIdx = doc.effectTracks.firstIndex(where: { $0.paramPath == fxPath })
+                {
+                    let val = doc.effectTracks[tIdx].clamp(item.value)
+                    if let existingIdx = doc.effectTracks[tIdx].keyframes.firstIndex(where: { abs($0.time - finalT) <= tol }) {
+                        let updated = TimelineKeyframe(
+                            id: doc.effectTracks[tIdx].keyframes[existingIdx].id,
+                            time: finalT,
+                            value: val,
+                            interpolation: item.interpolation,
+                            inTangent: item.inTangent,
+                            outTangent: item.outTangent,
+                            tangentsLinked: item.tangentsLinked
+                        )
+                        doc.effectTracks[tIdx].keyframes[existingIdx] = updated
+                        pastedIds.insert(updated.id)
+                    } else {
+                        let fresh = TimelineKeyframe(
+                            id: UUID(),
+                            time: finalT,
+                            value: val,
+                            interpolation: item.interpolation,
+                            inTangent: item.inTangent,
+                            outTangent: item.outTangent,
+                            tangentsLinked: item.tangentsLinked
+                        )
+                        doc.effectTracks[tIdx].keyframes.append(fresh)
+                        pastedIds.insert(fresh.id)
+                    }
+                    doc.effectTracks[tIdx].sortKeyframes()
                 }
-                track.sortKeyframes()
-                doc.tracks[targetProp] = track
             }
             documentsByLayer[lid] = doc
             selectedKeyframeIds = pastedIds
@@ -753,6 +1089,9 @@ public final class KeyframeTimelineController: ObservableObject {
                 var track = doc.track(for: prop)
                 track.keyframes.removeAll { selectedKeyframeIds.contains($0.id) }
                 doc.tracks[prop] = track
+            }
+            for tIdx in doc.effectTracks.indices {
+                doc.effectTracks[tIdx].keyframes.removeAll { selectedKeyframeIds.contains($0.id) }
             }
             documentsByLayer[lid] = doc
             selectedKeyframeIds = []
@@ -796,14 +1135,20 @@ public final class KeyframeTimelineController: ObservableObject {
         guard let bridge else { return }
         let t = currentTime
         var evaluated: [UInt64: EvaluatedLayerTransform] = [:]
+        var fxEvaluated: [UInt64: [String: Double]] = [:]
+
         for (layerId, doc) in documentsByLayer where doc.hasAnyKeyframes || layerId == selectedLayerId {
             evaluated[layerId] = KeyframeCurveEvaluator.evaluate(document: doc, at: t)
+            let fxParams = KeyframeCurveEvaluator.evaluateEffectParameters(document: doc, at: t)
+            if !fxParams.isEmpty {
+                fxEvaluated[layerId] = fxParams
+            }
         }
 
         previewTask?.cancel()
         previewTask = Task { [weak bridge] in
             guard let bridge else { return }
-            await bridge.applyLivePreview(time: t, transformsByLayer: evaluated)
+            await bridge.applyLivePreview(time: t, transformsByLayer: evaluated, effectValuesByLayer: fxEvaluated)
         }
     }
 

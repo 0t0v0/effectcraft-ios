@@ -150,11 +150,77 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
         return result
     }
 
+    func readEffectParameterTracks(layerId: UInt64) -> [EffectParameterTrack] {
+        guard let tree = engine.snapshot?.selectedLayerTree,
+              tree.id == layerId,
+              let layer = engine.activeComp?.layers.first(where: { $0.id == layerId }),
+              let fxGroup = tree.properties.findGroup(named: "effects"),
+              let applied = fxGroup.children
+        else { return [] }
+
+        let stretchFactor = layer.stretch / 100.0
+        var tracks: [EffectParameterTrack] = []
+        var colorIdx = 0
+
+        for fx in applied {
+            let spec = fx.effect.flatMap { engine.effectsById[$0] }
+            let paramsById = Dictionary(uniqueKeysWithValues: (spec?.params ?? []).map { ($0.id, $0) })
+
+            for leaf in fx.flattenedLeaves() {
+                guard let currentNum = leaf.value?.doubleValue else { continue }
+                let paramSpec = leaf.matchId.flatMap { paramsById[$0] }
+                let lo = paramSpec?.sliderMin ?? paramSpec?.min ?? min(0.0, currentNum - 100.0)
+                let hi = paramSpec?.sliderMax ?? paramSpec?.max ?? max(100.0, abs(currentNum) * 2.0 + 10.0)
+                let safeHi = hi > lo ? hi : lo + 100.0
+                let step = max(0.05, (safeHi - lo) / 200.0)
+
+                let keys: [TimelineKeyframe] = (leaf.keys ?? []).compactMap { k in
+                    guard let kv = k.value.doubleValue else { return nil }
+                    let t = max(0.0, layer.start + k.time * stretchFactor)
+                    let interp: KeyframeInterpolation
+                    if k.outInterp.lowercased().contains("hold") {
+                        interp = .hold
+                    } else if k.inInterp.lowercased().contains("bezier") || k.outInterp.lowercased().contains("bezier") {
+                        interp = .easeInOut
+                    } else {
+                        interp = .linear
+                    }
+                    return TimelineKeyframe(time: t, value: kv, interpolation: interp)
+                }
+
+                tracks.append(EffectParameterTrack(
+                    effectUid: fx.uid,
+                    effectName: fx.name,
+                    paramName: leaf.name,
+                    paramPath: leaf.path,
+                    minValue: lo,
+                    maxValue: safeHi,
+                    dragStep: step,
+                    unitSuffix: "",
+                    baseValue: currentNum,
+                    keyframes: keys,
+                    isVisibleInGraph: !keys.isEmpty || colorIdx < 3,
+                    isMuted: false,
+                    colorIndex: colorIdx
+                ))
+                colorIdx += 1
+            }
+        }
+        return tracks
+    }
+
     func applyLivePreview(
         time: Double,
         transformsByLayer: [UInt64: EvaluatedLayerTransform]
     ) async {
-        // Synchronize engine time and apply evaluated transforms via non-destructive merged prop.set calls.
+        await applyLivePreview(time: time, transformsByLayer: transformsByLayer, effectValuesByLayer: [:])
+    }
+
+    func applyLivePreview(
+        time: Double,
+        transformsByLayer: [UInt64: EvaluatedLayerTransform],
+        effectValuesByLayer: [UInt64: [String: Double]]
+    ) async {
         let clamped = max(0.0, time)
         engine.currentTime = clamped
         _ = await engine.execute("time.set", params: ["time": clamped], refresh: false)
@@ -203,6 +269,22 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
             )
         }
 
+        for (layerId, paramMap) in effectValuesByLayer {
+            let merge = "kf-editor-fx-\(layerId)"
+            for (path, val) in paramMap {
+                _ = await engine.execute(
+                    "prop.set",
+                    params: [
+                        "layer": layerId,
+                        "path": path,
+                        "value": val,
+                        "merge": merge,
+                    ],
+                    refresh: false
+                )
+            }
+        }
+
         await engine.renderCurrentFrame()
     }
 
@@ -211,14 +293,15 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
         document: LayerAnimationDocument,
         fps: Double
     ) async -> Bool {
-        let allKeyTimes = document.orderedTracks.flatMap { $0.keyframes.map(\.time) }
+        let transformKeyTimes = document.orderedTracks.flatMap { $0.keyframes.map(\.time) }
+        let effectKeyTimes = document.effectTracks.flatMap { $0.keyframes.map(\.time) }
+        let allKeyTimes = transformKeyTimes + effectKeyTimes
         guard let minT = allKeyTimes.min(), let maxT = allKeyTimes.max() else { return false }
 
         let safeFps = max(1.0, fps)
         let startFrame = KeyframeCurveEvaluator.frameIndex(for: minT, fps: safeFps)
         let endFrame = max(startFrame, KeyframeCurveEvaluator.frameIndex(for: maxT, fps: safeFps))
 
-        // Sample every frame for custom Bezier accuracy (or cap step to keep baking responsive for long comps).
         let spanFrames = endFrame - startFrame
         let strideFrames = max(1, spanFrames / 120)
 
@@ -226,6 +309,7 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
         let scaleAnimated = document.track(for: .scaleX).isAnimated || document.track(for: .scaleY).isAnimated
         let rotAnimated = document.track(for: .rotation).isAnimated
         let opAnimated = document.track(for: .opacity).isAnimated
+        let animatedEffectTracks = document.effectTracks.filter(\.isAnimated)
 
         let originalTime = engine.currentTime
         var sampleFrames: [Int] = Array(stride(from: startFrame, through: endFrame, by: strideFrames))
@@ -285,6 +369,21 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
                         "time": t,
                         "timeBase": "comp",
                         "value": xform.opacity,
+                    ],
+                    refresh: false
+                )
+            }
+
+            for fxTrack in animatedEffectTracks {
+                let val = KeyframeCurveEvaluator.evaluate(effectTrack: fxTrack, at: t)
+                _ = await engine.execute(
+                    "prop.addKey",
+                    params: [
+                        "layer": layerId,
+                        "path": fxTrack.paramPath,
+                        "time": t,
+                        "timeBase": "comp",
+                        "value": val,
                     ],
                     refresh: false
                 )

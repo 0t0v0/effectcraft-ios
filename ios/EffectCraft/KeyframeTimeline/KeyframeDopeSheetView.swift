@@ -22,7 +22,8 @@ struct KeyframeDopeSheetView: View {
             let pps = CGFloat(controller.pixelsPerSecond)
             let trackWidth = max(rightViewportWidth, CGFloat(controller.duration) * pps + 48)
             let ctiX = CGFloat(min(max(0, controller.currentTime), controller.duration)) * pps
-            let totalTracksHeight = CGFloat(AnimatableProperty.allCases.count) * (trackHeight + 1)
+            let fxCount = controller.activeDocument?.effectTracks.count ?? 0
+            let totalTracksHeight = CGFloat(AnimatableProperty.allCases.count + fxCount) * (trackHeight + 1)
 
             VStack(spacing: 0) {
                 dopeSheetToolbar(viewportWidth: Double(rightViewportWidth))
@@ -31,11 +32,16 @@ struct KeyframeDopeSheetView: View {
                 if let doc = controller.activeDocument {
                     ScrollView(.vertical, showsIndicators: true) {
                         HStack(alignment: .top, spacing: 0) {
-                            // LEFT STICKY TRACK HEADERS
+                            // LEFT STICKY TRACK HEADERS (Transform + Applied Effect Parameters)
                             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                                 Section {
                                     ForEach(doc.orderedTracks) { track in
                                         trackHeaderRow(track: track)
+                                            .frame(height: trackHeight)
+                                        Divider().overlay(Color.white.opacity(0.07))
+                                    }
+                                    ForEach(doc.effectTracks) { fxTrack in
+                                        effectTrackHeaderRow(track: fxTrack)
                                             .frame(height: trackHeight)
                                         Divider().overlay(Color.white.opacity(0.07))
                                     }
@@ -71,6 +77,11 @@ struct KeyframeDopeSheetView: View {
                                         Section {
                                             ForEach(doc.orderedTracks) { track in
                                                 keyframeTrackLane(track: track, width: trackWidth, pps: pps)
+                                                    .frame(width: trackWidth, height: trackHeight)
+                                                Divider().overlay(Color.white.opacity(0.06))
+                                            }
+                                            ForEach(doc.effectTracks) { fxTrack in
+                                                effectKeyframeTrackLane(track: fxTrack, width: trackWidth, pps: pps)
                                                     .frame(width: trackWidth, height: trackHeight)
                                                 Divider().overlay(Color.white.opacity(0.06))
                                             }
@@ -422,6 +433,160 @@ struct KeyframeDopeSheetView: View {
                         ctx.stroke(minor, with: .color(.white.opacity(0.20)), lineWidth: 0.7)
                     }
                 }
+            }
+        }
+    }
+
+    // MARK: - Applied Effect Parameter Tracks (Dope Sheet Rows & Draggable Diamonds)
+
+    private func effectTrackHeaderRow(track: EffectParameterTrack) -> some View {
+        let c = track.rgbColor
+        let tint = Color(red: c.0, green: c.1, blue: c.2)
+        let currentVal = KeyframeCurveEvaluator.evaluate(effectTrack: track, at: controller.currentTime)
+        let hasKeyNow = controller.effectKeyframeAtPlayhead(for: track.paramPath) != nil
+
+        return HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(tint.opacity(track.isMuted ? 0.25 : 1.0))
+                .frame(width: 3.5, height: 18)
+
+            Button {
+                controller.toggleEffectTrackVisibility(track.paramPath)
+            } label: {
+                Image(systemName: track.isVisibleInGraph ? "eye.fill" : "eye.slash")
+                    .font(.system(size: 9))
+                    .foregroundStyle(track.isVisibleInGraph ? tint : Color.white.opacity(0.22))
+                    .frame(width: 16, height: 22)
+            }
+
+            Button {
+                controller.toggleEffectKeyframeAtPlayhead(paramPath: track.paramPath)
+            } label: {
+                Image(systemName: hasKeyNow ? "diamond.fill" : "diamond")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(hasKeyNow ? AETheme.keyYellow : (track.isAnimated ? tint : Color.white.opacity(0.45)))
+                    .frame(width: 18, height: 22)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text(track.paramName)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(track.isMuted ? AETheme.textSecondary : .white)
+                    .lineLimit(1)
+                Text(track.effectName)
+                    .font(.system(size: 7.5))
+                    .foregroundStyle(tint.opacity(0.85))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 2)
+
+            AEDragNumber(
+                value: currentVal,
+                range: track.valueRange,
+                step: track.dragStep,
+                suffix: track.unitSuffix,
+                decimals: 1
+            ) { newVal in
+                controller.setLiveEffectValue(paramPath: track.paramPath, value: newVal)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+        }
+        .padding(.horizontal, 6)
+        .background(Color(red: 0.11, green: 0.105, blue: 0.135))
+    }
+
+    private func effectKeyframeTrackLane(track: EffectParameterTrack, width: CGFloat, pps: CGFloat) -> some View {
+        let c = track.rgbColor
+        let tint = Color(red: c.0, green: c.1, blue: c.2)
+        let keys = track.keyframes
+
+        return ZStack(alignment: .leading) {
+            Canvas { ctx, size in
+                let totalSecs = Int(ceil(controller.duration))
+                for sec in 0...totalSecs {
+                    let x = CGFloat(sec) * pps
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: 0))
+                    line.addLine(to: CGPoint(x: x, y: size.height))
+                    ctx.stroke(line, with: .color(.white.opacity(0.06)), lineWidth: 0.8)
+                }
+            }
+            .allowsHitTesting(false)
+
+            if let first = keys.first, let last = keys.last, keys.count >= 2 {
+                let x0 = CGFloat(first.time) * pps
+                let x1 = CGFloat(last.time) * pps
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(tint.opacity(track.isMuted ? 0.07 : 0.18))
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(tint.opacity(0.35), lineWidth: 0.7))
+                    .frame(width: max(6, x1 - x0), height: 10)
+                    .offset(x: x0)
+                    .allowsHitTesting(false)
+            }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2, coordinateSpace: .local) { location in
+                    let t = Double(max(0, min(location.x, width)) / pps)
+                    controller.scrub(toTime: t)
+                    _ = controller.addEffectKeyframe(paramPath: track.paramPath, atTime: t)
+                }
+
+            ForEach(keys) { kf in
+                let kx = CGFloat(min(max(0, kf.time), controller.duration)) * pps
+                let isSelected = controller.selectedKeyframeIds.contains(kf.id)
+                let markerColor = diamondColor(for: kf.interpolation, trackTint: tint)
+
+                ZStack {
+                    if isSelected {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.26))
+                            .frame(width: 15, height: 15)
+                            .rotationEffect(.degrees(45))
+                    }
+                    Rectangle()
+                        .fill(markerColor)
+                        .frame(width: isSelected ? 10.5 : 9, height: isSelected ? 10.5 : 9)
+                        .rotationEffect(.degrees(45))
+                        .overlay(
+                            Rectangle()
+                                .stroke(isSelected ? Color.white : Color.black.opacity(0.85), lineWidth: isSelected ? 1.5 : 0.9)
+                                .rotationEffect(.degrees(45))
+                        )
+                }
+                .frame(width: 24, height: trackHeight)
+                .contentShape(Rectangle())
+                .offset(x: kx - 12)
+                .onTapGesture {
+                    controller.selectKeyframe(kf.id)
+                    controller.scrub(toTime: kf.time, snap: false)
+                }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 3)
+                        .onChanged { gesture in
+                            if draggingKeyframeId != kf.id {
+                                draggingKeyframeId = kf.id
+                                if !controller.selectedKeyframeIds.contains(kf.id) {
+                                    controller.selectKeyframe(kf.id, additive: false)
+                                }
+                                dragStartTime = kf.time
+                                controller.beginInteractiveEdit(label: "تحريك كي فريم التأثير")
+                            }
+                            let deltaSec = Double(gesture.translation.width / pps)
+                            controller.setEffectKeyframePosition(
+                                id: kf.id,
+                                paramPath: track.paramPath,
+                                time: dragStartTime + deltaSec
+                            )
+                        }
+                        .onEnded { _ in
+                            if draggingKeyframeId == kf.id {
+                                draggingKeyframeId = nil
+                                controller.endInteractiveEdit()
+                            }
+                        }
+                )
             }
         }
     }

@@ -242,18 +242,114 @@ public struct PropertyKeyframeTrack: Identifiable, Codable, Equatable, Hashable,
     }
 }
 
-/// Independent multi-property animation state for a single layer.
+/// Dynamic animatable track for any numeric parameter of an applied GPU/Rust effect
+/// (e.g., Gaussian Blur Blurriness, Glow Intensity, Exposure, Wave Height, etc.).
+public struct EffectParameterTrack: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let effectUid: UInt64
+    public let effectName: String
+    public let paramName: String
+    /// Exact Rust engine property path (e.g. `"effects/Gaussian Blur/blurriness"`).
+    public let paramPath: String
+    public var minValue: Double
+    public var maxValue: Double
+    public var dragStep: Double
+    public var unitSuffix: String
+    public var baseValue: Double
+    public var keyframes: [TimelineKeyframe]
+    public var isVisibleInGraph: Bool
+    public var isMuted: Bool
+    public var colorIndex: Int
+
+    public var id: String { paramPath }
+
+    public var displayName: String {
+        "\(effectName) · \(paramName)"
+    }
+
+    public var isAnimated: Bool {
+        !keyframes.isEmpty && !isMuted
+    }
+
+    public var valueRange: ClosedRange<Double> {
+        let safeHi = maxValue > minValue ? maxValue : minValue + 100.0
+        return minValue...safeHi
+    }
+
+    public var rgbColor: (Double, Double, Double) {
+        let palette: [(Double, Double, Double)] = [
+            (0.99, 0.56, 0.24), // Vivid Orange
+            (0.18, 0.92, 0.78), // Teal / Mint
+            (0.96, 0.36, 0.72), // Magenta Pink
+            (0.65, 0.88, 0.26), // Lime
+            (0.56, 0.62, 0.99), // Periwinkle
+            (0.98, 0.82, 0.28), // Gold
+        ]
+        return palette[abs(colorIndex) % palette.count]
+    }
+
+    public init(
+        effectUid: UInt64,
+        effectName: String,
+        paramName: String,
+        paramPath: String,
+        minValue: Double = 0.0,
+        maxValue: Double = 100.0,
+        dragStep: Double = 0.5,
+        unitSuffix: String = "",
+        baseValue: Double = 0.0,
+        keyframes: [TimelineKeyframe] = [],
+        isVisibleInGraph: Bool = true,
+        isMuted: Bool = false,
+        colorIndex: Int = 0
+    ) {
+        self.effectUid = effectUid
+        self.effectName = effectName
+        self.paramName = paramName
+        self.paramPath = paramPath
+        self.minValue = minValue
+        self.maxValue = maxValue > minValue ? maxValue : minValue + 100.0
+        self.dragStep = dragStep
+        self.unitSuffix = unitSuffix
+        self.baseValue = baseValue
+        self.keyframes = keyframes.sorted { $0.time < $1.time }
+        self.isVisibleInGraph = isVisibleInGraph
+        self.isMuted = isMuted
+        self.colorIndex = colorIndex
+    }
+
+    public func clamp(_ value: Double) -> Double {
+        let r = valueRange
+        return min(max(value, r.lowerBound), r.upperBound)
+    }
+
+    public mutating func sortKeyframes() {
+        keyframes.sort { lhs, rhs in
+            if abs(lhs.time - rhs.time) < 1e-6 {
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+            return lhs.time < rhs.time
+        }
+    }
+}
+
+/// Independent multi-property animation state for a single layer (Transform + Effect Parameters).
 public struct LayerAnimationDocument: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let layerId: UInt64
     public var layerName: String
     public var tracks: [AnimatableProperty: PropertyKeyframeTrack]
+    public var effectTracks: [EffectParameterTrack]
 
     public var id: UInt64 { layerId }
+
+    enum CodingKeys: String, CodingKey {
+        case layerId, layerName, tracks, effectTracks
+    }
 
     public init(
         layerId: UInt64,
         layerName: String,
-        initialValues: [AnimatableProperty: Double] = [:]
+        initialValues: [AnimatableProperty: Double] = [:],
+        effectTracks: [EffectParameterTrack] = []
     ) {
         self.layerId = layerId
         self.layerName = layerName
@@ -267,10 +363,23 @@ public struct LayerAnimationDocument: Identifiable, Codable, Equatable, Hashable
             )
         }
         self.tracks = map
+        self.effectTracks = effectTracks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.layerId = try c.decode(UInt64.self, forKey: .layerId)
+        self.layerName = try c.decode(String.self, forKey: .layerName)
+        self.tracks = try c.decode([AnimatableProperty: PropertyKeyframeTrack].self, forKey: .tracks)
+        self.effectTracks = (try? c.decode([EffectParameterTrack].self, forKey: .effectTracks)) ?? []
     }
 
     public func track(for property: AnimatableProperty) -> PropertyKeyframeTrack {
         tracks[property] ?? PropertyKeyframeTrack(property: property)
+    }
+
+    public func effectTrack(for path: String) -> EffectParameterTrack? {
+        effectTracks.first(where: { $0.paramPath == path })
     }
 
     public var orderedTracks: [PropertyKeyframeTrack] {
@@ -279,6 +388,7 @@ public struct LayerAnimationDocument: Identifiable, Codable, Equatable, Hashable
 
     public var hasAnyKeyframes: Bool {
         tracks.values.contains { !$0.keyframes.isEmpty }
+            || effectTracks.contains { !$0.keyframes.isEmpty }
     }
 }
 
@@ -322,13 +432,34 @@ public struct EvaluatedLayerTransform: Equatable, Sendable {
 // MARK: - Clipboard & Independent Undo Snapshot
 
 public struct CopiedKeyframeItem: Codable, Equatable, Sendable {
-    public let property: AnimatableProperty
+    public let property: AnimatableProperty?
+    public let effectParamPath: String?
     public let relativeTime: Double
     public let value: Double
     public let interpolation: KeyframeInterpolation
     public let inTangent: BezierTangent
     public let outTangent: BezierTangent
     public let tangentsLinked: Bool
+
+    public init(
+        property: AnimatableProperty? = nil,
+        effectParamPath: String? = nil,
+        relativeTime: Double,
+        value: Double,
+        interpolation: KeyframeInterpolation,
+        inTangent: BezierTangent,
+        outTangent: BezierTangent,
+        tangentsLinked: Bool
+    ) {
+        self.property = property
+        self.effectParamPath = effectParamPath
+        self.relativeTime = relativeTime
+        self.value = value
+        self.interpolation = interpolation
+        self.inTangent = inTangent
+        self.outTangent = outTangent
+        self.tangentsLinked = tangentsLinked
+    }
 }
 
 public struct KeyframeClipboardPayload: Codable, Equatable, Sendable {

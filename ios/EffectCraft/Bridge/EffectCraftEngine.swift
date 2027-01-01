@@ -27,6 +27,7 @@ final class EffectCraftEngine: ObservableObject {
     @Published private(set) var renderMs: Double = 0.0
     @Published private(set) var usedGpu: Bool = false
     @Published private(set) var effectsCatalog: [EffectSpec] = []
+    @Published private(set) var hasCopiedEffects: Bool = false
     @Published private(set) var isExporting: Bool = false
     @Published private(set) var exportProgress: Double = 0.0
     @Published private(set) var lastExportURL: URL?
@@ -858,6 +859,190 @@ final class EffectCraftEngine: ObservableObject {
 
     func toggleEffect(layerId: UInt64, effectUid: UInt64) async {
         _ = await execute("effect.toggle", params: ["layer": layerId, "effect": effectUid], refresh: true)
+    }
+
+    func reorderEffect(layerId: UInt64, effectUid: UInt64, toOneBasedIndex: Int) async {
+        let clamped = max(1, toOneBasedIndex)
+        if await execute("effect.reorder", params: ["layer": layerId, "effect": effectUid, "index": clamped], refresh: true) {
+            statusMessage = "تم تغيير ترتيب التأثير"
+        }
+    }
+
+    func duplicateEffect(layerId: UInt64, effectUid: UInt64) async {
+        if await execute("effect.duplicate", params: ["layer": layerId, "effect": effectUid], refresh: true) {
+            statusMessage = "تم تكرار التأثير"
+        }
+    }
+
+    func copyEffect(layerId: UInt64, effectUid: UInt64) async {
+        if await execute("effect.copy", params: ["layer": layerId, "effect": effectUid], refresh: false) {
+            hasCopiedEffects = true
+            statusMessage = "تم نسخ إعدادات التأثير"
+        }
+    }
+
+    func pasteEffects(layerId: UInt64? = nil) async {
+        var params: [String: Any] = [:]
+        if let lid = layerId ?? selectedLayerId {
+            params["layers"] = [lid]
+        }
+        if await execute("effect.paste", params: params, refresh: true) {
+            statusMessage = "تم لصق التأثير بنجاح"
+        }
+    }
+
+    func resetEffect(layerId: UInt64, effectUid: UInt64) async {
+        if await execute("effect.reset", params: ["layer": layerId, "effect": effectUid], refresh: true) {
+            statusMessage = "تمت إعادة ضبط التأثير للقيم الافتراضية"
+        }
+    }
+
+    func removeAllEffects(layerId: UInt64) async {
+        if await execute("effect.removeAll", params: ["layers": [layerId]], refresh: true) {
+            statusMessage = "تم مسح جميع التأثيرات عن الطبقة"
+        }
+    }
+
+    func resetParameter(layerId: UInt64, path: String, defaultValue: JSONValue) async {
+        if await execute("prop.set", params: ["layer": layerId, "path": path, "value": defaultValue.toFoundation()], refresh: true) {
+            statusMessage = "تمت إعادة ضبط الخاصية"
+        }
+    }
+
+    /// Applies a multi-effect `EffectPreset` to the selected layer, restoring all parameters & keyframes.
+    func applyEffectPreset(_ preset: EffectPreset) async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً (أو أضف طبقة تعديل FX) لتطبيق البريسيت"
+            return
+        }
+
+        for item in preset.items {
+            guard await execute("effect.apply", params: ["layers": [lid], "effect": item.effectId], refresh: false) else {
+                continue
+            }
+            await refreshSnapshot()
+
+            guard let fxGroup = snapshot?.selectedLayerTree?.properties.findGroup(named: "effects"),
+                  let newFx = fxGroup.children?.last
+            else { continue }
+
+            if !item.enabled {
+                _ = await execute("effect.toggle", params: ["layer": lid, "effect": newFx.uid, "value": false], refresh: false)
+            }
+
+            let leaves = newFx.flattenedLeaves()
+            for savedParam in item.parameters {
+                let targetLeaf = leaves.first(where: { leaf in
+                    leaf.matchId?.caseInsensitiveCompare(savedParam.matchPath) == .orderedSame
+                        || leaf.path.lowercased().hasSuffix("/\(savedParam.matchPath.lowercased())")
+                        || leaf.name.caseInsensitiveCompare(savedParam.matchPath) == .orderedSame
+                })
+                guard let leaf = targetLeaf else { continue }
+
+                if savedParam.keyframes.isEmpty {
+                    _ = await execute(
+                        "prop.set",
+                        params: ["layer": lid, "path": leaf.path, "value": savedParam.value.toFoundation()],
+                        refresh: false
+                    )
+                } else {
+                    for kf in savedParam.keyframes {
+                        _ = await execute(
+                            "prop.addKey",
+                            params: [
+                                "layer": lid,
+                                "path": leaf.path,
+                                "time": kf.time,
+                                "timeBase": "comp",
+                                "value": kf.value.toFoundation(),
+                            ],
+                            refresh: false
+                        )
+                    }
+                    if let firstInterp = savedParam.keyframes.first?.interpolation {
+                        let mode: String = {
+                            switch firstInterp {
+                            case .linear: return "linear"
+                            case .hold: return "hold"
+                            case .easeIn: return "in"
+                            case .easeOut: return "out"
+                            case .easeInOut, .customBezier: return "both"
+                            }
+                        }()
+                        await applyInterpolation(layerId: lid, path: leaf.path, mode: mode)
+                    }
+                }
+            }
+        }
+
+        await refreshSnapshotAndRender()
+        statusMessage = "تم تطبيق بريسيت «\(preset.name)»"
+    }
+
+    /// Captures the selected layer's current effect stack (parameters + keyframes) into a reusable `EffectPreset`.
+    func captureEffectPreset(name: String, category: EffectCategory, description: String) -> EffectPreset? {
+        guard let tree = snapshot?.selectedLayerTree,
+              let layer = activeComp?.layers.first(where: { $0.id == tree.id }),
+              let fxGroup = tree.properties.findGroup(named: "effects"),
+              let applied = fxGroup.children,
+              !applied.isEmpty
+        else { return nil }
+
+        let stretchFactor = layer.stretch / 100.0
+        var items: [EffectPresetItem] = []
+
+        for fx in applied {
+            guard let effectId = fx.effect else { continue }
+            var savedParams: [EffectPresetParameter] = []
+
+            for leaf in fx.flattenedLeaves() {
+                let relPath = leaf.matchId ?? leaf.path.replacingOccurrences(of: "\(fx.path)/", with: "")
+                guard let val = leaf.value, let presetVal = Self.presetValue(from: val) else { continue }
+                let savedKeys: [EffectPresetKeyframe] = (leaf.keys ?? []).compactMap { k in
+                    guard let kv = Self.presetValue(from: k.value) else { return nil }
+                    let compT = max(0.0, layer.start + k.time * stretchFactor)
+                    let interp: KeyframeInterpolation
+                    if k.outInterp.lowercased().contains("hold") {
+                        interp = .hold
+                    } else if k.inInterp.lowercased().contains("bezier") || k.outInterp.lowercased().contains("bezier") {
+                        interp = .easeInOut
+                    } else {
+                        interp = .linear
+                    }
+                    return EffectPresetKeyframe(time: compT, value: kv, interpolation: interp)
+                }
+                savedParams.append(EffectPresetParameter(matchPath: relPath, value: presetVal, keyframes: savedKeys))
+            }
+
+            items.append(EffectPresetItem(
+                effectId: effectId,
+                displayName: fx.name,
+                enabled: fx.enabled ?? true,
+                parameters: savedParams
+            ))
+        }
+
+        guard !items.isEmpty else { return nil }
+        return EffectPreset(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "بريسيت مخصص" : name,
+            category: category,
+            description: description.isEmpty ? "\(items.count) تأثير محفوظ مع الإعدادات والكي فريم" : description,
+            thumbnailGradient: ["#2563eb", "#7c3aed"],
+            isBuiltIn: false,
+            items: items
+        )
+    }
+
+    private static func presetValue(from json: JSONValue) -> PresetParamValue? {
+        switch json {
+        case .number(let n): return .number(n)
+        case .bool(let b): return .bool(b)
+        case .string(let s): return .string(s)
+        case .array:
+            if let arr = json.doubleArray { return .vector(arr) }
+            return nil
+        default: return nil
+        }
     }
 
     func setProperty(layerId: UInt64, path: String, value: Any, merge: Bool = false) async {

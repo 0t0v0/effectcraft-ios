@@ -325,6 +325,8 @@ struct KeyframeWorkspaceView: View {
 
     private var keyframeInspectorPanel: some View {
         let selectedPairs = controller.selectedKeyframes
+        let selectedFxPairs = controller.selectedEffectKeyframes
+        let totalSelected = selectedPairs.count + selectedFxPairs.count
         let evaluated = controller.activeEvaluatedTransform
 
         return VStack(spacing: 0) {
@@ -332,7 +334,7 @@ struct KeyframeWorkspaceView: View {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 10))
                     .foregroundStyle(AETheme.keyYellow)
-                Text(selectedPairs.isEmpty ? "خصائص الحركة (6 مسارات)" : "تفاصيل الكي فريم (\(selectedPairs.count))")
+                Text(totalSelected == 0 ? "خصائص الحركة والتأثيرات" : "تفاصيل الكي فريم (\(totalSelected))")
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -345,9 +347,11 @@ struct KeyframeWorkspaceView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    // Selected Keyframe Detail Editor
+                    // Selected Keyframe Detail Editor (Transform or Effect Parameter)
                     if let first = selectedPairs.first {
-                        selectedKeyframeCard(property: first.property, keyframe: first.keyframe, totalSelected: selectedPairs.count)
+                        selectedKeyframeCard(property: first.property, keyframe: first.keyframe, totalSelected: totalSelected)
+                    } else if let firstFx = selectedFxPairs.first {
+                        selectedEffectKeyframeCard(track: firstFx.track, keyframe: firstFx.keyframe, totalSelected: totalSelected)
                     }
 
                     // Live Multi-Property Quick Controls (all 6 independent channels)
@@ -485,6 +489,91 @@ struct KeyframeWorkspaceView: View {
         .padding(7)
         .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(AETheme.keyYellow.opacity(0.35), lineWidth: 0.8))
+    }
+
+    private func selectedEffectKeyframeCard(track: EffectParameterTrack, keyframe: TimelineKeyframe, totalSelected: Int) -> some View {
+        let frameNum = KeyframeCurveEvaluator.frameIndex(for: keyframe.time, fps: controller.fps)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(totalSelected > 1 ? "محدد: \(totalSelected) كي فريم" : "\(track.displayName) · F\(frameNum)")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(Color(red: 0.99, green: 0.56, blue: 0.24))
+                    .lineLimit(1)
+                Spacer()
+                Text(keyframe.interpolation.shortEnglishLabel)
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color(red: 0.18, green: 0.92, blue: 0.78))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+            }
+
+            if totalSelected == 1 {
+                HStack(spacing: 8) {
+                    Text("الزمن:")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(AETheme.textSecondary)
+                    AEDragNumber(
+                        value: keyframe.time,
+                        range: 0...controller.duration,
+                        step: 1.0 / max(1.0, controller.fps),
+                        suffix: "s",
+                        decimals: 2
+                    ) { newT in
+                        controller.setEffectKeyframePosition(id: keyframe.id, paramPath: track.paramPath, time: newT)
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+
+                    Spacer()
+
+                    Text("القيمة:")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(AETheme.textSecondary)
+                    AEDragNumber(
+                        value: keyframe.value,
+                        range: track.valueRange,
+                        step: track.dragStep,
+                        suffix: track.unitSuffix,
+                        decimals: 1
+                    ) { newV in
+                        controller.setEffectKeyframePosition(id: keyframe.id, paramPath: track.paramPath, time: keyframe.time, value: newV)
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Out X:")
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(AETheme.keyYellow)
+                    AEDragNumber(value: keyframe.outTangent.dx * 100, range: 2...98, step: 1, suffix: "%", decimals: 0) { pct in
+                        controller.updateEffectBezierHandles(
+                            keyframeId: keyframe.id,
+                            paramPath: track.paramPath,
+                            outTangent: BezierTangent(dx: pct / 100.0, dy: keyframe.outTangent.dy)
+                        )
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+
+                    Spacer()
+
+                    Text("In X:")
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.18, green: 0.92, blue: 0.78))
+                    AEDragNumber(value: keyframe.inTangent.dx * 100, range: 2...98, step: 1, suffix: "%", decimals: 0) { pct in
+                        controller.updateEffectBezierHandles(
+                            keyframeId: keyframe.id,
+                            paramPath: track.paramPath,
+                            inTangent: BezierTangent(dx: pct / 100.0, dy: keyframe.inTangent.dy)
+                        )
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+                }
+            }
+        }
+        .padding(7)
+        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.45), lineWidth: 0.8))
     }
 
     // MARK: - Lower Area (Split Dope Sheet + Bezier Graph Editor)

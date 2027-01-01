@@ -79,6 +79,67 @@ public enum KeyframeCurveEvaluator {
         )
     }
 
+    public static func evaluate(effectTrack: EffectParameterTrack, at time: Double) -> Double {
+        if effectTrack.isMuted || effectTrack.keyframes.isEmpty {
+            return effectTrack.clamp(effectTrack.baseValue)
+        }
+        let keys = effectTrack.keyframes
+        if keys.count == 1 { return effectTrack.clamp(keys[0].value) }
+        if time <= keys[0].time { return effectTrack.clamp(keys[0].value) }
+        if time >= keys[keys.count - 1].time { return effectTrack.clamp(keys[keys.count - 1].value) }
+
+        var lo = 0
+        var hi = keys.count - 1
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if keys[mid].time <= time { lo = mid } else { hi = mid }
+        }
+        let raw = evaluateSegment(from: keys[lo], to: keys[lo + 1], at: time)
+        return effectTrack.clamp(raw)
+    }
+
+    public static func evaluateEffectParameters(document: LayerAnimationDocument, at time: Double) -> [String: Double] {
+        var result: [String: Double] = [:]
+        for track in document.effectTracks where !track.isMuted {
+            result[track.paramPath] = evaluate(effectTrack: track, at: time)
+        }
+        return result
+    }
+
+    public static func sampleEffectTrack(
+        _ track: EffectParameterTrack,
+        samplesPerSegment: Int = 24
+    ) -> [(time: Double, value: Double)] {
+        let keys = track.keyframes
+        guard !keys.isEmpty else { return [] }
+        if keys.count == 1 { return [(keys[0].time, keys[0].value)] }
+
+        let steps = max(4, samplesPerSegment)
+        var points: [(Double, Double)] = []
+        points.reserveCapacity((keys.count - 1) * steps + 1)
+
+        for i in 0..<(keys.count - 1) {
+            let k0 = keys[i]
+            let k1 = keys[i + 1]
+            if k0.interpolation == .hold {
+                points.append((k0.time, k0.value))
+                points.append((k1.time, k0.value))
+                if i == keys.count - 2 {
+                    points.append((k1.time, k1.value))
+                }
+                continue
+            }
+            let count = (i == keys.count - 2) ? steps : steps - 1
+            for s in 0...count {
+                let frac = Double(s) / Double(steps)
+                let t = k0.time + (k1.time - k0.time) * frac
+                let v = evaluateSegment(from: k0, to: k1, at: t)
+                points.append((t, v))
+            }
+        }
+        return points
+    }
+
     // MARK: - Segment Cubic Bezier Control Points & Evaluation
 
     /// Returns the 2D cubic Bezier control points `(p0, p1, p2, p3)` in `(time, value)` space

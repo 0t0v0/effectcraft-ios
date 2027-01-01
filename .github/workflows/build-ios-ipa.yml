@@ -83,13 +83,15 @@ jobs:
           chmod +x scripts/build-ios-xcframework.sh
           ./scripts/build-ios-xcframework.sh --device-only
 
-      - name: Run KeyframeTimeline Swift Unit Tests
+      - name: Run KeyframeTimeline & Effects Swift Unit Tests
         run: |
           swiftc -parse-as-library \
             ios/EffectCraft/KeyframeTimeline/KeyframeTimelineModels.swift \
             ios/EffectCraft/KeyframeTimeline/KeyframeCurveEvaluator.swift \
             ios/EffectCraft/KeyframeTimeline/KeyframeEngineBridge.swift \
             ios/EffectCraft/KeyframeTimeline/KeyframeTimelineController.swift \
+            ios/EffectCraft/Effects/EffectsCatalogModel.swift \
+            ios/EffectCraft/Effects/EffectPresetStore.swift \
             ios/EffectCraftTests/KeyframeTimelineTests.swift \
             -o /tmp/KeyframeTimelineTests
           /tmp/KeyframeTimelineTests

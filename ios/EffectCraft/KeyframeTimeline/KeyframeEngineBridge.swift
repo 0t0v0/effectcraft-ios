@@ -93,4 +93,28 @@ public protocol KeyframeEngineBridge: AnyObject {
 
     /// Sidecar persistence location (strictly outside `.ecproj` files to preserve backward compatibility).
     func sidecarDirectoryURL() -> URL?
+
+    /// Reads animatable numeric parameters of effects currently applied to `layerId`.
+    func readEffectParameterTracks(layerId: UInt64) -> [EffectParameterTrack]
+
+    /// Applies evaluated transforms AND animated effect parameter values to live Metal preview.
+    func applyLivePreview(
+        time: Double,
+        transformsByLayer: [UInt64: EvaluatedLayerTransform],
+        effectValuesByLayer: [UInt64: [String: Double]]
+    ) async
+}
+
+public extension KeyframeEngineBridge {
+    func readEffectParameterTracks(layerId: UInt64) -> [EffectParameterTrack] {
+        []
+    }
+
+    func applyLivePreview(
+        time: Double,
+        transformsByLayer: [UInt64: EvaluatedLayerTransform],
+        effectValuesByLayer: [UInt64: [String: Double]]
+    ) async {
+        await applyLivePreview(time: time, transformsByLayer: transformsByLayer)
+    }
 }
