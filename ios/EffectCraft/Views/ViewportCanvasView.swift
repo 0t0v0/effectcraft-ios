@@ -39,8 +39,8 @@ struct ViewportCanvasView: View {
                                 if let maskState, maskState.isMaskEditMode {
                                     MaskCanvasOverlayView(
                                         maskState: maskState,
-                                        compWidth: Double(engine.activeComp?.width ?? cgImage.width),
-                                        compHeight: Double(engine.activeComp?.height ?? cgImage.height),
+                                        compWidth: engine.activeComp.map { Double($0.width) } ?? Double(cgImage.width),
+                                        compHeight: engine.activeComp.map { Double($0.height) } ?? Double(cgImage.height),
                                         zoomScale: zoomScale
                                     )
                                     .allowsHitTesting(!isPanViewportMode)
