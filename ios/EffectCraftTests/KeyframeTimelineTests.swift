@@ -374,12 +374,15 @@ private func runAllTests() async {
         keyframes: []
     )
     secondController.ensureEffectTrack(maskFeatherTrack)
-    secondController.seek(to: 0.0)
-    secondController.addOrUpdateEffectKeyframe(paramPath: maskFeatherTrack.paramPath, value: 0.0, interpolation: .easeInOut)
-    secondController.seek(to: 1.0)
-    secondController.addOrUpdateEffectKeyframe(paramPath: maskFeatherTrack.paramPath, value: 48.0, interpolation: .easeInOut)
-    let evaluatedFeatherMid = secondController.evaluatedEffectValue(for: maskFeatherTrack.paramPath, at: 0.5)
-    expectApprox(evaluatedFeatherMid, 24.0, tol: 1.5, "Animated Mask Feather evaluates smoothly at midpoint")
+    let mf0 = secondController.addEffectKeyframe(paramPath: maskFeatherTrack.paramPath, atTime: 0.0, value: 0.0, interpolation: .easeInOut)
+    let mf1 = secondController.addEffectKeyframe(paramPath: maskFeatherTrack.paramPath, atTime: 1.0, value: 48.0, interpolation: .easeInOut)
+    expect(mf0 != nil && mf1 != nil, "Mask Feather keyframes should be created in KeyframeTimelineController")
+    if let savedMaskTrack = secondController.activeDocument?.effectTrack(for: maskFeatherTrack.paramPath) {
+        let evaluatedFeatherMid = KeyframeCurveEvaluator.evaluate(effectTrack: savedMaskTrack, at: 0.5)
+        expectApprox(evaluatedFeatherMid, 24.0, tol: 1.5, "Animated Mask Feather evaluates smoothly at midpoint")
+    } else {
+        expect(false, "Expected Mask Feather track in LayerAnimationDocument")
+    }
     expect(MaskBlendMode.allCases.count == 7, "All 7 Rust MaskBlendModes must be exposed")
 
     // Cleanup temp directories
