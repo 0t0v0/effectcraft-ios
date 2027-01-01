@@ -41,6 +41,7 @@ struct StudioView: View {
     @StateObject private var keyframeController = KeyframeTimelineController()
     @StateObject private var presetStore = EffectPresetStore()
     @StateObject private var maskState = MaskEditorState()
+    @StateObject private var autoRotoTracker = VisionAutoRotoTracker()
 
     var body: some View {
         GeometryReader { geo in
@@ -110,7 +111,7 @@ struct StudioView: View {
             AddLayerSheet().environmentObject(engine)
         }
         .sheet(isPresented: $showExport) {
-            ExportSheet().environmentObject(engine)
+            ExportSheet(exportRecovery: engine.exportRecovery).environmentObject(engine)
         }
         .sheet(isPresented: $showProjects) {
             ProjectsSheet().environmentObject(engine)
@@ -393,6 +394,9 @@ struct StudioView: View {
                 }
             }
 
+            // Phase B: Live Auto-Save Status Pill & Verified Checkpoints Menu
+            autoSaveStatusMenu
+
             // Export Button
             Button {
                 showExport = true
@@ -411,6 +415,62 @@ struct StudioView: View {
         }
         .padding(.horizontal, 8)
         .background(AETheme.header)
+    }
+
+    private var autoSaveStatusMenu: some View {
+        let checkpoints = engine.validCheckpointsForCurrentProject()
+        let tint: Color = {
+            switch engine.saveStatus {
+            case .saved, .recovered: return .green
+            case .saving: return .cyan
+            case .unsavedChanges: return .orange
+            case .failed: return .red
+            case .idle: return AETheme.textSecondary
+            }
+        }()
+        let icon: String = {
+            switch engine.saveStatus {
+            case .saved, .recovered: return "checkmark.shield.fill"
+            case .saving: return "arrow.triangle.2.circlepath"
+            case .unsavedChanges: return "circle.fill"
+            case .failed: return "exclamationmark.triangle.fill"
+            case .idle: return "shield"
+            }
+        }()
+
+        return Menu {
+            Button {
+                Task { await engine.saveCurrentProject() }
+            } label: {
+                Label("حفظ نقطة استعادة الآن", systemImage: "square.and.arrow.down")
+            }
+
+            if !checkpoints.isEmpty {
+                Divider()
+                Section("نقاط الاستعادة السليمة (SHA-256)") {
+                    ForEach(checkpoints, id: \.record.id) { item in
+                        Button {
+                            Task { await engine.restoreCheckpointFromHistory(url: item.url, record: item.record) }
+                        } label: {
+                            Text("استعادة \(item.record.savedAt.formatted(date: .omitted, time: .shortened)) (rev \(item.record.revision))")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(tint)
+                Text(engine.saveStatus.arabicLabel)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 4))
+        }
     }
 
     private func aeToolIcon(_ systemName: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -470,6 +530,7 @@ struct StudioView: View {
             case .masks:
                 MaskWorkspacePanelView(
                     maskState: maskState,
+                    autoTracker: autoRotoTracker,
                     onOpenInKeyframeEditor: { track in
                         let bridge = EffectCraftKeyframeAdapter(engine: engine)
                         keyframeController.attach(bridge: bridge)
@@ -609,8 +670,8 @@ struct StudioView: View {
 
             Divider().overlay(AETheme.border)
 
-            // Live Metal Viewport (with interactive Mask & Roto Brush overlay when active)
-            ViewportCanvasView(maskState: maskState)
+            // Live Metal Viewport (with interactive Mask & Apple Vision Auto Roto overlay when active)
+            ViewportCanvasView(maskState: maskState, autoTracker: autoRotoTracker)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider().overlay(AETheme.border)

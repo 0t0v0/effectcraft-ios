@@ -99,6 +99,36 @@ void ec_string_free(char *ptr);
 /// Free the pixel buffer and optional error string inside an `ECFrameBuffer`.
 void ec_frame_free(ECFrameBuffer frame);
 
+/// Extract clean pre-Roto RGBA8 layer source pixels at `frame_index` (for Apple Vision & Auto Roto).
+/// Free the returned buffer with `ec_frame_free`.
+ECFrameBuffer ec_render_layer_source(
+    EffectCraftSessionHandle *handle,
+    uint64_t layer_id,
+    int64_t frame_index,
+    uint32_t max_side
+);
+
+/// Query layer Roto metadata, frame limits, current layer frame, and per-frame tracking trust.
+/// Free with `ec_string_free`.
+char *ec_roto_layer_info(
+    EffectCraftSessionHandle *handle,
+    uint64_t layer_id
+);
+
+/// Inject tracked per-frame mattes into the layer's native `ec.matte.rotobrush` TrackCache.
+/// Free with `ec_string_free`.
+char *ec_roto_apply_tracked_mattes(
+    EffectCraftSessionHandle *handle,
+    const char *payload_json
+);
+
+/// Run pure-Rust bidirectional temporal object tracking (fallback & validation).
+/// Free with `ec_string_free`.
+char *ec_roto_auto_track(
+    EffectCraftSessionHandle *handle,
+    const char *payload_json
+);
+
 #ifdef __cplusplus
 }
 #endif

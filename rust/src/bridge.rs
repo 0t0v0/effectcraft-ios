@@ -398,4 +398,28 @@ impl IosSession {
         let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
         s.layer_cache.clear();
     }
+
+    /// Render clean pre-Roto RGBA8 source pixels of a layer at `frame_index` (for Apple Vision & tracking).
+    pub fn render_layer_source(&self, layer_id: u64, frame_index: i64, max_side: u32) -> Result<RenderedFrame, String> {
+        let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        crate::roto_bridge::render_layer_source(&s, layer_id, frame_index, max_side)
+    }
+
+    /// Query layer Roto metadata, frame limits, current frame, and per-frame tracking confidence.
+    pub fn roto_layer_info(&self, layer_id: u64) -> Result<Value, String> {
+        let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        crate::roto_bridge::layer_roto_info(&s, layer_id)
+    }
+
+    /// Inject Apple Vision / tracked per-frame mattes into the layer's native `ec.matte.rotobrush` TrackCache.
+    pub fn apply_tracked_mattes(&self, payload: Value) -> Result<Value, String> {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        crate::roto_bridge::apply_tracked_mattes(&mut s, payload)
+    }
+
+    /// Run pure-Rust bidirectional temporal object tracking (fallback & validation).
+    pub fn auto_track_rust(&self, payload: Value) -> Result<Value, String> {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        crate::roto_bridge::auto_track_rust(&mut s, payload)
+    }
 }

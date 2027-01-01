@@ -3,6 +3,7 @@
 //! All functions match `include/effectcraft_ios.h` and catch Rust panics across the FFI boundary.
 
 mod bridge;
+mod roto_bridge;
 
 #[cfg(test)]
 mod tests;
@@ -305,4 +306,96 @@ pub unsafe extern "C" fn ec_frame_free(frame: ECFrameBuffer) {
             drop(unsafe { CString::from_raw(frame.error) });
         }
     }));
+}
+
+/// Extract clean pre-Roto RGBA8 layer source pixels at `frame_index` for Apple Vision / Auto Roto.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ec_render_layer_source(
+    handle: *mut EffectCraftSessionHandle,
+    layer_id: u64,
+    frame_index: i64,
+    max_side: u32,
+) -> ECFrameBuffer {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Some(session) = (unsafe { handle.as_ref() }) else {
+            return ECFrameBuffer::from_error("null session handle");
+        };
+        match session.inner.render_layer_source(layer_id, frame_index, max_side) {
+            Ok(frame) => ECFrameBuffer::from_frame(frame),
+            Err(e) => ECFrameBuffer::from_error(e),
+        }
+    })) {
+        Ok(buf) => buf,
+        Err(_) => ECFrameBuffer::from_error("internal panic while rendering layer source"),
+    }
+}
+
+/// Query layer Roto metadata, frame limits, current layer frame, and per-frame tracking trust.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ec_roto_layer_info(
+    handle: *mut EffectCraftSessionHandle,
+    layer_id: u64,
+) -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Some(session) = (unsafe { handle.as_ref() }) else {
+            return err_envelope("null session handle");
+        };
+        match session.inner.roto_layer_info(layer_id) {
+            Ok(val) => ok_envelope(val),
+            Err(e) => err_envelope(e),
+        }
+    })) {
+        Ok(ptr) => ptr,
+        Err(_) => err_envelope("internal panic while querying roto layer info"),
+    }
+}
+
+/// Inject tracked per-frame mattes into the layer's native `ec.matte.rotobrush` TrackCache.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ec_roto_apply_tracked_mattes(
+    handle: *mut EffectCraftSessionHandle,
+    payload_json: *const c_char,
+) -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Some(session) = (unsafe { handle.as_ref() }) else {
+            return err_envelope("null session handle");
+        };
+        let payload_str = unsafe { opt_str(payload_json) }.unwrap_or("{}");
+        let payload: Value = match serde_json::from_str(payload_str) {
+            Ok(v) => v,
+            Err(e) => return err_envelope(format!("invalid payload_json: {e}")),
+        };
+        match session.inner.apply_tracked_mattes(payload) {
+            Ok(val) => ok_envelope(val),
+            Err(e) => err_envelope(e),
+        }
+    })) {
+        Ok(ptr) => ptr,
+        Err(_) => err_envelope("internal panic while applying tracked mattes"),
+    }
+}
+
+/// Run pure-Rust bidirectional temporal object tracking (fallback & validation).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ec_roto_auto_track(
+    handle: *mut EffectCraftSessionHandle,
+    payload_json: *const c_char,
+) -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Some(session) = (unsafe { handle.as_ref() }) else {
+            return err_envelope("null session handle");
+        };
+        let payload_str = unsafe { opt_str(payload_json) }.unwrap_or("{}");
+        let payload: Value = match serde_json::from_str(payload_str) {
+            Ok(v) => v,
+            Err(e) => return err_envelope(format!("invalid payload_json: {e}")),
+        };
+        match session.inner.auto_track_rust(payload) {
+            Ok(val) => ok_envelope(val),
+            Err(e) => err_envelope(e),
+        }
+    })) {
+        Ok(ptr) => ptr,
+        Err(_) => err_envelope("internal panic while running auto roto track"),
+    }
 }

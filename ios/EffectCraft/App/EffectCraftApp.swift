@@ -14,6 +14,7 @@ final class EffectCraftAppDelegate: NSObject, UIApplicationDelegate {
 struct EffectCraftApp: App {
     @UIApplicationDelegateAdaptor(EffectCraftAppDelegate.self) private var appDelegate
     @StateObject private var engine = EffectCraftEngine()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -31,6 +32,13 @@ struct EffectCraftApp: App {
             .onOpenURL { url in
                 Task {
                     await engine.handleIncomingURL(url)
+                }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .inactive || newPhase == .background {
+                    Task {
+                        await engine.flushAutoSaveForBackground()
+                    }
                 }
             }
         }

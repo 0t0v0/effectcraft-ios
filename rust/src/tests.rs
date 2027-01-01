@@ -771,5 +771,321 @@ fn phase3_roto_brush_strokes_propagation_freeze_and_render() {
     session.execute("roto.clearStrokes", json!({"layer": layer_id})).expect("roto.clearStrokes all");
 }
 
+fn compute_mask_iou(pred_alpha: &[u8], gt_mask: &[bool]) -> f64 {
+    let mut inter = 0usize;
+    let mut union = 0usize;
+    for (a, &g) in pred_alpha.iter().zip(gt_mask.iter()) {
+        let p = *a >= 128;
+        if p && g {
+            inter += 1;
+        }
+        if p || g {
+            union += 1;
+        }
+    }
+    if union == 0 { 1.0 } else { inter as f64 / union as f64 }
+}
+
+fn alpha_centroid(rgba: &[u8], w: u32, h: u32) -> Option<(f64, f64)> {
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut n = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let a = rgba[((y * w + x) * 4 + 3) as usize];
+            if a >= 128 {
+                sx += x as f64 + 0.5;
+                sy += y as f64 + 0.5;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 { None } else { Some((sx / n as f64, sy / n as f64)) }
+}
+
+#[test]
+fn phase_a_real_video_tracking_translation_rotation_scale_occlusion_and_export() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fixture_mp4 = tmp.path().join("moving_subject_fixture.mp4");
+
+    // 1. Render a REAL H.264 MP4 video fixture with:
+    //    - Blue backdrop
+    //    - Bright orange-red moving subject with translation + scale (100%->145%) + rotation (0->40 deg)
+    //    - Dark green occluder sweeping across the subject on frames 5..=6 and clearing for frames 7..=11
+    let fixture_gen = IosSession::new(false);
+    fixture_gen.execute(
+        "comp.new",
+        json!({
+            "name": "SyntheticVideoFixture",
+            "width": 160,
+            "height": 120,
+            "frameRate": 24,
+            "duration": 0.5,
+            "background": "#123468"
+        }),
+    )
+    .expect("create fixture comp");
+
+    let subj_id = fixture_gen
+        .execute("layer.newSolid", json!({"name": "MovingSubject", "color": "#ff4411", "width": 36, "height": 30}))
+        .expect("subject")["layer"]
+        .as_u64()
+        .unwrap();
+    fixture_gen.execute("prop.addKey", json!({"layer": subj_id, "path": "transform/position", "time": 0.0, "timeBase": "comp", "value": [36.0, 60.0]})).unwrap();
+    fixture_gen.execute("prop.addKey", json!({"layer": subj_id, "path": "transform/position", "time": 0.4583, "timeBase": "comp", "value": [124.0, 60.0]})).unwrap();
+    fixture_gen.execute("prop.addKey", json!({"layer": subj_id, "path": "transform/scale", "time": 0.0, "timeBase": "comp", "value": [100.0, 100.0]})).unwrap();
+    fixture_gen.execute("prop.addKey", json!({"layer": subj_id, "path": "transform/scale", "time": 0.4583, "timeBase": "comp", "value": [145.0, 145.0]})).unwrap();
+    fixture_gen.execute("prop.addKey", json!({"layer": subj_id, "path": "transform/rotation", "time": 0.0, "timeBase": "comp", "value": 0.0})).unwrap();
+    fixture_gen.execute("prop.addKey", json!({"layer": subj_id, "path": "transform/rotation", "time": 0.4583, "timeBase": "comp", "value": 40.0})).unwrap();
+
+    // Occluder covers the whole frame briefly during frames 5..=6 (t = 5/24..7/24) to test occlusion + reappearance
+    let occ_id = fixture_gen
+        .execute("layer.newSolid", json!({"name": "Occluder", "color": "#0d4a22", "width": 160, "height": 120}))
+        .expect("occluder")["layer"]
+        .as_u64()
+        .unwrap();
+    fixture_gen.execute("layer.timing", json!({"layers": [occ_id], "in": 5.0 / 24.0, "out": 7.0 / 24.0})).unwrap();
+
+    // Record exact ground-truth orange-red subject pixel masks on every frame directly from fixture generator
+    let mut gt_masks: Vec<Vec<bool>> = Vec::new();
+    let mut gt_centroids: Vec<Option<(f64, f64)>> = Vec::new();
+    for f in 0..12 {
+        let t = f as f64 / 24.0;
+        let fr = fixture_gen.render_frame(0, t, 160, false).expect("render gt");
+        let mut mask = vec![false; (fr.width * fr.height) as usize];
+        let mut sx = 0.0;
+        let mut sy = 0.0;
+        let mut cnt = 0usize;
+        for y in 0..fr.height {
+            for x in 0..fr.width {
+                let i = ((y * fr.width + x) * 4) as usize;
+                let (r, g, b) = (fr.rgba[i], fr.rgba[i + 1], fr.rgba[i + 2]);
+                if r > 180 && g < 120 && b < 90 {
+                    mask[(y * fr.width + x) as usize] = true;
+                    sx += x as f64 + 0.5;
+                    sy += y as f64 + 0.5;
+                    cnt += 1;
+                }
+            }
+        }
+        gt_centroids.push(if cnt > 0 { Some((sx / cnt as f64, sy / cnt as f64)) } else { None });
+        gt_masks.push(mask);
+    }
+
+    // Export fixture to real H.264 MP4 file on disk
+    fixture_gen.export_comp(fixture_mp4.to_str().unwrap(), "h264", 1, 0.0, 0.5)
+        .expect("export synthetic video fixture mp4");
+    assert!(std::fs::metadata(&fixture_mp4).unwrap().len() > 512, "fixture mp4 must exist");
+
+    // 2. Import the REAL MP4 video into a brand-new project and run bidirectional Auto Roto Tracking!
+    let session = IosSession::new(false);
+    session
+        .execute(
+            "comp.new",
+            json!({
+                "name": "AutoRotoRealVideo",
+                "width": 160,
+                "height": 120,
+                "frameRate": 24,
+                "duration": 0.5,
+                "background": "#000000"
+            }),
+        )
+        .expect("create target comp");
+
+    session
+        .execute("file.import", json!({"paths": [fixture_mp4.to_str().unwrap()], "addToComp": true}))
+        .expect("import real mp4 footage");
+
+    let snap = session.snapshot().expect("snap after import");
+    let video_layer_id = snap["comp"]["layers"][0]["id"].as_u64().expect("video layer id");
+    session.execute("layer.select", json!({"layers": [video_layer_id]})).expect("select video layer");
+
+    // Verify clean pre-Roto layer source extraction works on real decoded MP4 frames
+    let src_f2 = session.render_layer_source(video_layer_id, 2, 0).expect("render layer source frame 2");
+    assert_eq!((src_f2.width, src_f2.height), (160, 120));
+
+    // Track bidirectionally from frame 2 (tests BOTH backward propagation 2->0 AND forward propagation 2->11 across occlusion!)
+    let seed_c2 = gt_centroids[2].expect("frame 2 centroid");
+    let track_res = session
+        .auto_track_rust(json!({
+            "layer": video_layer_id,
+            "point": [seed_c2.0, seed_c2.1],
+            "frame": 2,
+            "startFrame": 0,
+            "endFrame": 11,
+            "direction": "both"
+        }))
+        .expect("bidirectional auto track on real MP4");
+    assert_eq!(track_res["updatedFrames"].as_u64(), Some(12), "must track all 12 frames bidirectionally");
+
+    // 3. Validate ACTUAL tracked boundaries (IoU + centroid accuracy + occlusion + reappearance!)
+    let info = session.roto_layer_info(video_layer_id).expect("roto_layer_info");
+    let tracked_map = info["trackedFrames"].as_object().expect("trackedFrames map");
+    assert_eq!(tracked_map.len(), 12);
+
+    // Occluded frames 5 & 6 MUST be detected as occluded with low confidence (not jumping to background/occluder)
+    for occ_f in [5, 6] {
+        let entry = &tracked_map[&occ_f.to_string()];
+        assert_eq!(entry["occluded"].as_bool(), Some(true), "frame {occ_f} must be flagged occluded");
+        let fr = session.render_frame(0, occ_f as f64 / 24.0, 160, true).expect("render occluded frame");
+        let opaque_px = fr.rgba.chunks_exact(4).filter(|p| p[3] >= 128).count();
+        assert!(opaque_px < 20, "occluded frame {occ_f} must stay transparent, got {opaque_px} opaque px");
+    }
+
+    // Visible frames across backward (0), anchor (2), pre-occlusion (4), and post-occlusion reappearance (8, 10)
+    for vis_f in [0usize, 2, 4, 8, 10] {
+        let fr = session.render_frame(0, vis_f as f64 / 24.0, 160, true).expect("render tracked frame");
+        let pred_alpha: Vec<u8> = fr.rgba.chunks_exact(4).map(|p| p[3]).collect();
+        let iou = compute_mask_iou(&pred_alpha, &gt_masks[vis_f]);
+        assert!(
+            iou >= 0.72,
+            "frame {vis_f} tracked matte boundary IoU too low: {iou:.3} (translation/scale/rotation/reappearance)"
+        );
+        let (pcx, pcy) = alpha_centroid(&fr.rgba, fr.width, fr.height).expect("tracked centroid");
+        let (gcx, gcy) = gt_centroids[vis_f].expect("gt centroid");
+        let err = ((pcx - gcx).powi(2) + (pcy - gcy).powi(2)).sqrt();
+        assert!(err <= 5.0, "frame {vis_f} centroid error too high: {err:.2}px (pred=({pcx:.1},{pcy:.1}), gt=({gcx:.1},{gcy:.1}))");
+        // Verify far corner background is masked transparent
+        assert!(rgba_pixel(&fr, 2, 2)[3] < 15, "frame {vis_f} background corner must be transparent");
+    }
+
+    // 4. Enable Advanced Edge Refinement (Feather + Reduce Chatter + Edge Color Decontamination)
+    let roto_uid = info["effectUid"].as_u64().expect("roto effect uid");
+    let snap_roto = session.snapshot().expect("snap with roto");
+    let roto_path = snap_roto["selectedLayerTree"]["properties"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"].as_str().map(|s| s.eq_ignore_ascii_case("effects")).unwrap_or(false))
+        .unwrap()["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["uid"].as_u64() == Some(roto_uid))
+        .expect("roto node")["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    session.execute("prop.set", json!({"layer": video_layer_id, "path": format!("{roto_path}/rotoBrushMatte/feather"), "value": 2.0})).unwrap();
+    session.execute("prop.set", json!({"layer": video_layer_id, "path": format!("{roto_path}/rotoBrushMatte/reduceChatter"), "value": 35.0})).unwrap();
+    session.execute("prop.set", json!({"layer": video_layer_id, "path": format!("{roto_path}/refineEdgeMatte/decontaminateEdgeColors"), "value": true})).unwrap();
+
+    // 5. Simulate drift correction: inject corrected matte for frame 9 while preserving frames 0..8 & 10..11!
+    let corrected_matte: Vec<u8> = gt_masks[9].iter().map(|&b| if b { 255 } else { 0 }).collect();
+    let b64_corrected = {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        let mut i = 0;
+        while i + 3 <= corrected_matte.len() {
+            let n = ((corrected_matte[i] as u32) << 16) | ((corrected_matte[i + 1] as u32) << 8) | (corrected_matte[i + 2] as u32);
+            s.push(T[((n >> 18) & 63) as usize] as char);
+            s.push(T[((n >> 12) & 63) as usize] as char);
+            s.push(T[((n >> 6) & 63) as usize] as char);
+            s.push(T[(n & 63) as usize] as char);
+            i += 3;
+        }
+        s
+    };
+    let patch_res = session
+        .apply_tracked_mattes(json!({
+            "layer": video_layer_id,
+            "width": 160,
+            "height": 120,
+            "baseFrame": 9,
+            "spanStart": 0,
+            "spanEnd": 11,
+            "replaceAll": false,
+            "frames": [{"frame": 9, "matteB64": b64_corrected, "confidence": 1.0, "occluded": false}]
+        }))
+        .expect("apply manual correction matte on frame 9");
+    assert_eq!(patch_res["totalTrackedFrames"].as_u64(), Some(12), "manual frame correction must preserve all other tracked frames");
+
+    let preview_f9 = session.render_frame(0, 9.0 / 24.0, 160, true).expect("render corrected frame 9");
+    let alpha_f9: Vec<u8> = preview_f9.rgba.chunks_exact(4).map(|p| p[3]).collect();
+    let iou_f9 = compute_mask_iou(&alpha_f9, &gt_masks[9]);
+    assert!(iou_f9 >= 0.85, "manually corrected frame 9 IoU should be >= 0.85, got {iou_f9:.3}");
+
+    // 6. Save project to .ecproj, reopen in brand-new session, verify exact persistence & rendered pixels!
+    let proj_path = tmp.path().join("phase_a_auto_roto.ecproj");
+    session.execute("file.saveAs", json!({"path": proj_path.to_str().unwrap()})).expect("save project");
+
+    let reopened = IosSession::new(false);
+    reopened.execute("file.open", json!({"path": proj_path.to_str().unwrap()})).expect("reopen saved project");
+    reopened.execute("layer.select", json!({"layers": [video_layer_id]})).expect("select reopened layer");
+
+    let reopened_info = reopened.roto_layer_info(video_layer_id).expect("reopened roto info");
+    assert_eq!(reopened_info["trackedFrames"].as_object().unwrap().len(), 12, "reopened project must retain all 12 tracked frames");
+
+    let preview_f2 = session.render_frame(0, 2.0 / 24.0, 160, true).expect("preview f2");
+    let reopened_f2 = reopened.render_frame(0, 2.0 / 24.0, 160, true).expect("reopened f2");
+    assert_eq!(reopened_f2.rgba, preview_f2.rgba, "reopened project must render bit-identical tracked pixels");
+
+    // 7. Preview vs Final Export consistency: export masked comp to MP4, decode back, verify subject vs masked background!
+    let final_mp4 = tmp.path().join("auto_roto_final.mp4");
+    reopened
+        .export_comp(final_mp4.to_str().unwrap(), "h264", 1, 0.0, 0.5)
+        .expect("export final auto-roto mp4");
+    assert!(std::fs::metadata(&final_mp4).unwrap().len() > 512);
+
+    let verify = IosSession::new(false);
+    verify.execute("comp.new", json!({"name": "VerifyExport", "width": 160, "height": 120, "frameRate": 24, "duration": 0.5, "background": "#000000"})).unwrap();
+    verify.execute("file.import", json!({"paths": [final_mp4.to_str().unwrap()], "addToComp": true})).unwrap();
+    let exported_f2 = verify.render_frame(0, 2.0 / 24.0, 160, false).expect("decode exported frame 2");
+    let (gcx2, gcy2) = gt_centroids[2].unwrap();
+    let subj_px = rgba_pixel(&exported_f2, gcx2.round() as u32, gcy2.round() as u32);
+    let bg_px = rgba_pixel(&exported_f2, 4, 4);
+    assert!(subj_px[0] > 140 && subj_px[2] < 80, "exported video subject pixel must preserve orange-red foreground, got {subj_px:?}");
+    assert!(bg_px[0] < 25 && bg_px[1] < 25 && bg_px[2] < 25, "exported video background must remain masked black, got {bg_px:?}");
+}
+
+#[test]
+fn phase_a_c_ffi_auto_roto_endpoints_safe() {
+    use crate::{ec_render_layer_source, ec_roto_apply_tracked_mattes, ec_roto_auto_track, ec_roto_layer_info};
+
+    unsafe {
+        // Null safety checks across FFI
+        let null_src = ec_render_layer_source(std::ptr::null_mut(), 0, 0, 128);
+        assert!(!null_src.error.is_null());
+        ec_frame_free(null_src);
+
+        let handle = ec_session_new(false);
+        let cmd_comp = CString::new("comp.new").unwrap();
+        let params_comp = CString::new(r##"{"name":"FFI Roto","width":64,"height":64,"frameRate":24,"duration":0.25,"background":"#000000"}"##).unwrap();
+        ec_string_free(ec_execute(handle, cmd_comp.as_ptr(), params_comp.as_ptr()));
+
+        let cmd_solid = CString::new("layer.newSolid").unwrap();
+        let params_solid = CString::new(r##"{"name":"Plate","color":"#ff3322","width":64,"height":64}"##).unwrap();
+        ec_string_free(ec_execute(handle, cmd_solid.as_ptr(), params_solid.as_ptr()));
+
+        let info_ptr = ec_roto_layer_info(handle, 0);
+        let info: Value = serde_json::from_str(CStr::from_ptr(info_ptr).to_str().unwrap()).unwrap();
+        assert_eq!(info["ok"], true);
+        let lid = info["data"]["layer"].as_u64().unwrap();
+        ec_string_free(info_ptr);
+
+        let src = ec_render_layer_source(handle, lid, 0, 64);
+        assert!(src.error.is_null());
+        assert_eq!((src.width, src.height), (64, 64));
+        ec_frame_free(src);
+
+        let track_payload = CString::new(format!(r#"{{"layer":{lid},"point":[32.0,32.0],"frame":0,"startFrame":0,"endFrame":2,"direction":"forward"}}"#)).unwrap();
+        let tr_ptr = ec_roto_auto_track(handle, track_payload.as_ptr());
+        let tr: Value = serde_json::from_str(CStr::from_ptr(tr_ptr).to_str().unwrap()).unwrap();
+        assert_eq!(tr["ok"], true);
+        ec_string_free(tr_ptr);
+
+        let bad_payload = CString::new("{invalid").unwrap();
+        let bad_ptr = ec_roto_apply_tracked_mattes(handle, bad_payload.as_ptr());
+        let bad_res: Value = serde_json::from_str(CStr::from_ptr(bad_ptr).to_str().unwrap()).unwrap();
+        assert_eq!(bad_res["ok"], false);
+        ec_string_free(bad_ptr);
+
+        ec_session_free(handle);
+    }
+}
+
+
 
 

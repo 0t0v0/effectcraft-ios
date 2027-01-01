@@ -38,6 +38,10 @@ targets:
       - sdk: UniformTypeIdentifiers.framework
       - sdk: Accelerate.framework
       - sdk: Security.framework
+      - sdk: Vision.framework
+      - sdk: CoreImage.framework
+      - sdk: CoreVideo.framework
+      - sdk: CryptoKit.framework
       - sdk: libc++.tbd
       - sdk: libz.tbd
       - sdk: libiconv.tbd

@@ -28,11 +28,17 @@ final class EffectCraftEngine: ObservableObject {
     @Published private(set) var usedGpu: Bool = false
     @Published private(set) var effectsCatalog: [EffectSpec] = []
     @Published private(set) var hasCopiedEffects: Bool = false
-    @Published private(set) var isExporting: Bool = false
-    @Published private(set) var exportProgress: Double = 0.0
-    @Published private(set) var lastExportURL: URL?
+    @Published var isExporting: Bool = false
+    @Published var exportProgress: Double = 0.0
+    @Published var lastExportURL: URL?
     @Published var statusMessage: String?
     @Published var errorMessage: String?
+
+    // Phase B & C: Auto-Save, Crash Recovery & Segmented Export Recovery
+    @Published var saveStatus: ProjectSaveStatus = .idle
+    @Published private(set) var recoverableSessions: [RecoverableProjectSession] = []
+    @Published private(set) var lastAutoSavedAt: Date?
+    let exportRecovery = ExportRecoveryManager()
 
     // MARK: - Private Engine Handle & Serial Queue
 
@@ -41,6 +47,11 @@ final class EffectCraftEngine: ObservableObject {
     private var memoryWarningObserver: NSObjectProtocol?
     private var playbackTask: Task<Void, Never>?
     private var pendingRenderWork: Task<Void, Never>?
+    private var autoSaveDebounceTask: Task<Void, Never>?
+    private var lastSavedRevision: UInt64 = 0
+    private var dirtySinceDate: Date?
+    private var isPerformingAutoSave: Bool = false
+    private lazy var recoveryManager = ProjectRecoveryManager(projectsRoot: projectsDirectory())
 
     var activeComp: CompInfo? { snapshot?.comp }
 
@@ -193,8 +204,12 @@ final class EffectCraftEngine: ObservableObject {
         do {
             let env = try JSONDecoder().decode(ECEnvelope<StudioSnapshot>.self, from: data)
             if env.ok, let snap = env.data {
+                let prevRev = self.snapshot?.revision
                 self.snapshot = snap
                 self.currentTime = snap.summary.time
+                if let prevRev, snap.revision != prevRev {
+                    self.scheduleDebouncedAutoSave(newRevision: snap.revision)
+                }
             } else if let err = env.error {
                 self.errorMessage = err
             }
@@ -420,11 +435,9 @@ final class EffectCraftEngine: ObservableObject {
             refresh: true
         )
         if ok {
-            _ = await execute("file.saveAs", params: ["path": projectURL.path], refresh: false)
             currentProjectURL = projectURL
             isStudioOpen = true
-            saveThumbnail(for: projectURL)
-            refreshSavedProjects()
+            _ = await performAtomicSave(to: projectURL, showToast: false, markClean: false)
             statusMessage = "تم إنشاء \(baseName)"
         }
     }
@@ -1010,6 +1023,168 @@ final class EffectCraftEngine: ObservableObject {
         }
     }
 
+    // MARK: - Phase A: Auto Roto Tracking C-FFI Bridge (Apple Vision <-> Rust TrackCache)
+
+    /// Extracts a clean pre-Roto RGBA8 `CGImage` of `layerId` at `frameIndex` for Apple Vision.
+    func renderLayerSourceFrame(layerId: UInt64, frameIndex: Int, maxSide: UInt32 = 576) async -> CGImage? {
+        await runOnEngineOptional { h -> CGImage? in
+            let buf = ec_render_layer_source(h, layerId, Int64(frameIndex), maxSide)
+            defer { ec_frame_free(buf) }
+            guard buf.error == nil, let ptr = buf.data, buf.width > 0, buf.height > 0, buf.len > 0 else {
+                return nil
+            }
+            return Self.makeCGImage(
+                from: ptr,
+                length: Int(buf.len),
+                width: Int(buf.width),
+                height: Int(buf.height),
+                hasAlpha: true
+            )
+        }
+    }
+
+    /// Queries layer pixel size, frame limits, current frame, and per-frame tracking confidence from Rust.
+    func fetchRotoLayerInfo(layerId: UInt64) async -> RotoLayerInfoPayload? {
+        let raw: String? = await runOnEngineOptional { h -> String? in
+            guard let ptr = ec_roto_layer_info(h, layerId) else { return nil }
+            defer { ec_string_free(ptr) }
+            return String(cString: ptr)
+        }
+        guard let raw, let data = raw.data(using: .utf8),
+              let env = try? JSONDecoder().decode(ECEnvelope<RotoLayerInfoPayload>.self, from: data),
+              env.ok
+        else { return nil }
+        return env.data
+    }
+
+    /// Injects Apple Vision / tracked per-frame mattes directly into `ec.matte.rotobrush` `TrackCache`.
+    @discardableResult
+    func applyTrackedRotoMattes(
+        layerId: UInt64,
+        width: Int,
+        height: Int,
+        baseFrame: Int,
+        spanStart: Int,
+        spanEnd: Int,
+        seedPoint: [Double],
+        replaceAll: Bool,
+        frames: [(frame: Int, matte: [UInt8], refine: [UInt8], confidence: Double, occluded: Bool)]
+    ) async -> Bool {
+        let frameDicts: [[String: Any]] = frames.map { item in
+            [
+                "frame": item.frame,
+                "matteB64": Data(item.matte).base64EncodedString(),
+                "refineB64": Data(item.refine).base64EncodedString(),
+                "confidence": item.confidence,
+                "occluded": item.occluded,
+            ]
+        }
+        let payload: [String: Any] = [
+            "layer": layerId,
+            "width": width,
+            "height": height,
+            "baseFrame": baseFrame,
+            "spanStart": spanStart,
+            "spanEnd": spanEnd,
+            "seedPoint": seedPoint,
+            "replaceAll": replaceAll,
+            "frames": frameDicts,
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8)
+        else { return false }
+
+        let raw: String? = await runOnEngineOptional { h -> String? in
+            jsonStr.withCString { cstr in
+                guard let ptr = ec_roto_apply_tracked_mattes(h, cstr) else { return nil }
+                defer { ec_string_free(ptr) }
+                return String(cString: ptr)
+            }
+        }
+        guard let raw, let data = raw.data(using: .utf8),
+              let env = try? JSONDecoder().decode(ECEnvelope<JSONValue>.self, from: data)
+        else { return false }
+
+        if !env.ok {
+            errorMessage = env.error ?? "تعذّر تطبيق بيانات التتبع على الطبقة"
+            return false
+        }
+        await refreshSnapshotAndRender()
+        return true
+    }
+
+    /// Runs the pure-Rust bidirectional temporal object tracker (used when Vision finds no photographic instance).
+    @discardableResult
+    func runRustAutoRotoTrack(
+        layerId: UInt64,
+        point: [Double],
+        frame: Int,
+        startFrame: Int,
+        endFrame: Int,
+        direction: String = "both"
+    ) async -> Bool {
+        let payload: [String: Any] = [
+            "layer": layerId,
+            "point": point,
+            "frame": frame,
+            "startFrame": startFrame,
+            "endFrame": endFrame,
+            "direction": direction,
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: jsonData, encoding: .utf8)
+        else { return false }
+
+        let raw: String? = await runOnEngineOptional { h -> String? in
+            jsonStr.withCString { cstr in
+                guard let ptr = ec_roto_auto_track(h, cstr) else { return nil }
+                defer { ec_string_free(ptr) }
+                return String(cString: ptr)
+            }
+        }
+        guard let raw, let data = raw.data(using: .utf8),
+              let env = try? JSONDecoder().decode(ECEnvelope<JSONValue>.self, from: data)
+        else { return false }
+
+        if !env.ok {
+            errorMessage = env.error ?? "فشل التتبع التلقائي"
+            return false
+        }
+        await refreshSnapshotAndRender()
+        return true
+    }
+
+    /// Applies real Edge Refinement, Reduce Chatter, and Edge Color Decontamination parameters
+    /// directly onto the layer's `ec.matte.rotobrush` effect in Rust.
+    func updateRotoEdgeRefinement(layerId: UInt64, settings: EdgeRefinementSettings, qualityEnum: Int) async {
+        guard let tree = snapshot?.selectedLayerTree,
+              tree.id == layerId,
+              let fxGroup = tree.properties.findGroup(named: "effects"),
+              let rotoFx = fxGroup.children?.first(where: { $0.effect == "ec.matte.rotobrush" })
+        else { return }
+
+        let base = rotoFx.path
+        let updates: [(String, Any)] = [
+            ("\(base)/quality", qualityEnum),
+            ("\(base)/rotoBrushMatte/feather", settings.feather),
+            ("\(base)/rotoBrushMatte/contrast", settings.contrast),
+            ("\(base)/rotoBrushMatte/shiftEdge", settings.shiftEdge),
+            ("\(base)/rotoBrushMatte/reduceChatter", settings.reduceChatter),
+            ("\(base)/refineEdgeMatte/smooth", settings.refineSmooth),
+            ("\(base)/refineEdgeMatte/feather", settings.refineFeather),
+            ("\(base)/refineEdgeMatte/reduceChatter", settings.reduceChatter),
+            ("\(base)/refineEdgeMatte/decontaminateEdgeColors", settings.decontaminateColors),
+            ("\(base)/refineEdgeMatte/decontamination/decontaminationAmount", settings.decontaminationAmount),
+            ("\(base)/refineEdgeMatte/decontamination/increaseDecontaminationRadius", settings.decontaminationRadius),
+        ]
+        let mergeKey = "roto-edge-refine-\(layerId)"
+        for (path, value) in updates {
+            _ = await execute("prop.set", params: ["layer": layerId, "path": path, "value": value, "merge": mergeKey], refresh: false)
+        }
+        await renderCurrentFrame()
+        await refreshSnapshot()
+    }
+
     func setTrackMatte(op: String, label: String) async {
         guard let lid = selectedLayerId else { return }
         if await execute("layer.trackMatte", params: ["layers": [lid], "op": op], refresh: true) {
@@ -1402,28 +1577,29 @@ final class EffectCraftEngine: ObservableObject {
         let fm = FileManager.default
         let dir = projectsDirectory()
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
-        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+        if let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) {
+            let items: [SavedProject] = urls.compactMap { url in
+                let ext = url.pathExtension.lowercased()
+                guard ext == "ecproj" || ext == "ecprojx" else { return nil }
+                let vals = try? url.resourceValues(forKeys: Set(keys))
+                let modified = vals?.contentModificationDate ?? Date.distantPast
+                let size = Int64(vals?.fileSize ?? 0)
+                let thumb = thumbnailURL(for: url)
+                let hasThumb = fm.fileExists(atPath: thumb.path)
+                return SavedProject(
+                    url: url,
+                    name: url.deletingPathExtension().lastPathComponent,
+                    modifiedAt: modified,
+                    fileSizeBytes: size,
+                    thumbnailURL: hasThumb ? thumb : nil
+                )
+            }
+            savedProjects = items.sorted { $0.modifiedAt > $1.modifiedAt }
+        } else {
             savedProjects = []
-            return
         }
-
-        let items: [SavedProject] = urls.compactMap { url in
-            let ext = url.pathExtension.lowercased()
-            guard ext == "ecproj" || ext == "ecprojx" else { return nil }
-            let vals = try? url.resourceValues(forKeys: Set(keys))
-            let modified = vals?.contentModificationDate ?? Date.distantPast
-            let size = Int64(vals?.fileSize ?? 0)
-            let thumb = thumbnailURL(for: url)
-            let hasThumb = fm.fileExists(atPath: thumb.path)
-            return SavedProject(
-                url: url,
-                name: url.deletingPathExtension().lastPathComponent,
-                modifiedAt: modified,
-                fileSizeBytes: size,
-                thumbnailURL: hasThumb ? thumb : nil
-            )
-        }
-        savedProjects = items.sorted { $0.modifiedAt > $1.modifiedAt }
+        recoverableSessions = recoveryManager.scanRecoverableSessions()
+        exportRecovery.configure(exportsDirectory: exportsDirectory())
     }
 
     private func saveThumbnail(for projectURL: URL) {
@@ -1434,39 +1610,178 @@ final class EffectCraftEngine: ObservableObject {
         }
     }
 
+    // MARK: - Phase B: Atomic Auto-Save, Checkpoints & Crash Recovery
+
+    func scheduleDebouncedAutoSave(newRevision: UInt64) {
+        guard isStudioOpen, currentProjectURL != nil, !isPlaying, !isExporting else { return }
+        guard newRevision != lastSavedRevision else { return }
+        saveStatus = .unsavedChanges
+        if dirtySinceDate == nil {
+            dirtySinceDate = Date()
+        }
+
+        // Enforce a 20-second max-dirty ceiling so continuous edits still flush checkpoints
+        let dirtyElapsed = Date().timeIntervalSince(dirtySinceDate ?? Date())
+        let delaySec: Double = dirtyElapsed >= 20.0 ? 0.25 : 2.5
+
+        autoSaveDebounceTask?.cancel()
+        autoSaveDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.performAtomicSave(showToast: false, markClean: false)
+        }
+    }
+
+    /// Immediately flushes an atomic checkpoint when the app moves to background or becomes inactive.
+    func flushAutoSaveForBackground() async {
+        guard isStudioOpen, currentProjectURL != nil else { return }
+        autoSaveDebounceTask?.cancel()
+        let rev = snapshot?.revision ?? 0
+        if rev != lastSavedRevision || dirtySinceDate != nil {
+            await performAtomicSave(showToast: false, markClean: false)
+        }
+    }
+
+    @discardableResult
+    func performAtomicSave(to explicitURL: URL? = nil, showToast: Bool = true, markClean: Bool = false) async -> Bool {
+        guard !isPerformingAutoSave else { return false }
+        let targetURL: URL
+        if let explicitURL {
+            targetURL = explicitURL
+        } else if let current = currentProjectURL {
+            targetURL = current
+        } else {
+            let fallback = activeComp?.name ?? "مشروعي"
+            let sanitized = fallback.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            targetURL = uniqueProjectURL(baseName: sanitized)
+        }
+
+        isPerformingAutoSave = true
+        saveStatus = .saving
+        defer { isPerformingAutoSave = false }
+
+        let stagingURL = recoveryManager.makeStagingURL(for: targetURL)
+        let savedToStage = await execute("file.saveAs", params: ["path": stagingURL.path], refresh: false)
+        guard savedToStage else {
+            try? FileManager.default.removeItem(at: stagingURL)
+            saveStatus = .failed(errorMessage ?? "فشل كتابة الملف المؤقت")
+            return false
+        }
+
+        let rev = snapshot?.revision ?? 0
+        do {
+            _ = try recoveryManager.atomicCommitStagedFile(
+                stagedURL: stagingURL,
+                to: targetURL,
+                revision: rev,
+                markClean: markClean
+            )
+            currentProjectURL = targetURL
+            lastSavedRevision = rev
+            dirtySinceDate = nil
+            let now = Date()
+            lastAutoSavedAt = now
+            saveStatus = .saved(now)
+            saveThumbnail(for: targetURL)
+            refreshSavedProjects()
+            if showToast {
+                statusMessage = "تم حفظ \(targetURL.deletingPathExtension().lastPathComponent) ✓"
+            }
+            return true
+        } catch {
+            saveStatus = .failed(error.localizedDescription)
+            if showToast {
+                errorMessage = error.localizedDescription
+            }
+            return false
+        }
+    }
+
+    func validCheckpointsForCurrentProject() -> [(url: URL, record: ProjectCheckpointRecord)] {
+        guard let url = currentProjectURL else { return [] }
+        return recoveryManager.validCheckpoints(for: url)
+    }
+
+    func restoreRecoverableSession(_ session: RecoverableProjectSession) async {
+        stopPlayback()
+        do {
+            let restoredURL = try recoveryManager.restoreCheckpoint(session)
+            if await execute("file.open", params: ["path": restoredURL.path], refresh: true) {
+                currentProjectURL = restoredURL
+                isStudioOpen = true
+                lastSavedRevision = snapshot?.revision ?? 0
+                dirtySinceDate = nil
+                recoveryManager.markSessionActive(projectURL: restoredURL, revision: lastSavedRevision)
+                saveStatus = .recovered(Date())
+                if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
+                    await selectLayer(id: first.id)
+                }
+                saveThumbnail(for: restoredURL)
+                refreshSavedProjects()
+                statusMessage = "تمت استعادة آخر نسخة سليمة من «\(session.projectName)» ✓"
+            }
+        } catch {
+            errorMessage = "فشلت الاستعادة: \(error.localizedDescription)"
+        }
+    }
+
+    func restoreCheckpointFromHistory(url checkpointURL: URL, record: ProjectCheckpointRecord) async {
+        guard let target = currentProjectURL else { return }
+        let session = RecoverableProjectSession(
+            id: record.id,
+            projectKey: recoveryManager.projectKey(for: target),
+            projectName: target.deletingPathExtension().lastPathComponent,
+            originalProjectURL: target,
+            checkpointURL: checkpointURL,
+            checkpoint: record,
+            reason: .newerCheckpoint
+        )
+        await restoreRecoverableSession(session)
+    }
+
+    func dismissRecoverableSession(_ session: RecoverableProjectSession) {
+        recoveryManager.dismissRecovery(for: session.projectKey)
+        recoverableSessions = recoveryManager.scanRecoverableSessions()
+    }
+
     func openSavedProject(_ project: SavedProject) async {
         stopPlayback()
         if await execute("file.open", params: ["path": project.url.path], refresh: true) {
             currentProjectURL = project.url
             isStudioOpen = true
+            lastSavedRevision = snapshot?.revision ?? 0
+            dirtySinceDate = nil
+            saveStatus = .saved(project.modifiedAt)
+            recoveryManager.markSessionActive(projectURL: project.url, revision: lastSavedRevision)
             if selectedLayerId == nil, let first = activeComp?.layers.first(where: { $0.switches.video && !$0.switches.lock }) ?? activeComp?.layers.first {
                 await selectLayer(id: first.id)
             }
             saveThumbnail(for: project.url)
             refreshSavedProjects()
+        } else {
+            // If main project file failed to open (possibly damaged), offer immediate recovery if a valid checkpoint exists
+            recoverableSessions = recoveryManager.scanRecoverableSessions()
+            if let match = recoverableSessions.first(where: { $0.originalProjectURL.standardizedFileURL == project.url.standardizedFileURL }) {
+                statusMessage = "ملف المشروع تالف — جاري استعادة آخر نسخة سليمة..."
+                await restoreRecoverableSession(match)
+            }
         }
     }
 
     func saveCurrentProject() async {
-        if let url = currentProjectURL {
-            if await execute("file.saveAs", params: ["path": url.path], refresh: false) {
-                saveThumbnail(for: url)
-                refreshSavedProjects()
-                statusMessage = "تم حفظ \(url.deletingPathExtension().lastPathComponent)"
-            }
-        } else {
-            let fallback = activeComp?.name ?? "مشروعي"
-            _ = await saveProject(named: fallback)
-        }
+        autoSaveDebounceTask?.cancel()
+        _ = await performAtomicSave(showToast: true, markClean: false)
     }
 
     func closeProjectToHome() async {
         stopPlayback()
+        autoSaveDebounceTask?.cancel()
         if let url = currentProjectURL {
-            _ = await execute("file.saveAs", params: ["path": url.path], refresh: false)
-            saveThumbnail(for: url)
+            _ = await performAtomicSave(to: url, showToast: false, markClean: true)
+            recoveryManager.markCleanShutdown(projectURL: url, revision: snapshot?.revision ?? 0)
         }
         isStudioOpen = false
+        saveStatus = .idle
         refreshSavedProjects()
     }
 
@@ -1474,8 +1789,10 @@ final class EffectCraftEngine: ObservableObject {
         let fm = FileManager.default
         try? fm.removeItem(at: project.url)
         try? fm.removeItem(at: thumbnailURL(for: project.url))
+        recoveryManager.removeRecoveryData(for: project.url)
         if currentProjectURL == project.url {
             stopPlayback()
+            autoSaveDebounceTask?.cancel()
             currentProjectURL = nil
             currentFrame = nil
             isStudioOpen = false
@@ -1491,8 +1808,10 @@ final class EffectCraftEngine: ObservableObject {
             let fm = FileManager.default
             try? fm.removeItem(at: url)
             try? fm.removeItem(at: thumbnailURL(for: url))
+            recoveryManager.removeRecoveryData(for: url)
         }
         stopPlayback()
+        autoSaveDebounceTask?.cancel()
         currentProjectURL = nil
         currentFrame = nil
         isStudioOpen = false
@@ -1565,11 +1884,7 @@ final class EffectCraftEngine: ObservableObject {
         let base = trimmed.isEmpty ? "مشروعي" : trimmed
         let clean = base.hasSuffix(".ecproj") ? base : "\(base).ecproj"
         let url = projectsDirectory().appendingPathComponent(clean)
-        if await execute("file.saveAs", params: ["path": url.path], refresh: true) {
-            currentProjectURL = url
-            saveThumbnail(for: url)
-            refreshSavedProjects()
-            statusMessage = "تم حفظ \(clean)"
+        if await performAtomicSave(to: url, showToast: true, markClean: false) {
             return url
         }
         return nil
@@ -1592,6 +1907,8 @@ final class EffectCraftEngine: ObservableObject {
             if await execute("file.open", params: ["path": localCopy.path], refresh: true) {
                 currentProjectURL = localCopy
                 isStudioOpen = true
+                lastSavedRevision = snapshot?.revision ?? 0
+                recoveryManager.markSessionActive(projectURL: localCopy, revision: lastSavedRevision)
                 saveThumbnail(for: localCopy)
                 refreshSavedProjects()
                 statusMessage = "تم فتح \(localCopy.lastPathComponent)"
@@ -1632,32 +1949,19 @@ final class EffectCraftEngine: ObservableObject {
         return fm.fileExists(atPath: dest.path) ? dest : nil
     }
 
-    // MARK: - Pure-Rust Video / Image / Lottie Export
+    // MARK: - Pure-Rust Video / Image / Lottie Export & Phase C Segmented Export Hook
 
-    func exportComposition(
-        format: ExportFormatOption,
+    /// Renders a single time-bounded segment (or full output) directly to `outputPath` via Rust `ec_export_comp`.
+    func exportRawSegmentToPath(
+        outputPath: String,
+        formatRaw: String,
         resolutionDiv: UInt32,
-        startSec: Double = -1.0,
-        endSec: Double = -1.0
-    ) async -> URL? {
-        stopPlayback()
-        isExporting = true
-        exportProgress = 0.1
-        lastExportURL = nil
-        defer {
-            isExporting = false
-        }
-
-        let compName = (activeComp?.name ?? "EffectCraft")
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: " ", with: "_")
-        let stamp = Int(Date().timeIntervalSince1970)
-        let fileName = "\(compName)_\(stamp).\(format.fileExtension)"
-        let outURL = exportsDirectory().appendingPathComponent(fileName)
-
+        startSec: Double,
+        endSec: Double
+    ) async -> Bool {
         let raw: String? = await runOnEngineOptional { h -> String? in
-            outURL.path.withCString { pathPtr -> String? in
-                format.rawValue.withCString { fmtPtr -> String? in
+            outputPath.withCString { pathPtr -> String? in
+                formatRaw.withCString { fmtPtr -> String? in
                     guard let ptr = ec_export_comp(h, pathPtr, fmtPtr, resolutionDiv, startSec, endSec) else {
                         return nil
                     }
@@ -1666,23 +1970,32 @@ final class EffectCraftEngine: ObservableObject {
                 }
             }
         }
-
-        exportProgress = 1.0
         guard let raw, let data = raw.data(using: .utf8),
               let env = try? JSONDecoder().decode(ECEnvelope<JSONValue>.self, from: data)
         else {
             errorMessage = "تعذّر التواصل مع المحرك أثناء التصدير"
-            return nil
+            return false
         }
-
         if !env.ok {
             errorMessage = env.error ?? "فشل التصدير"
-            return nil
+            return false
         }
+        return true
+    }
 
-        lastExportURL = outURL
-        statusMessage = "تم التصدير بنجاح: \(fileName)"
-        return outURL
+    func exportComposition(
+        format: ExportFormatOption,
+        resolutionDiv: UInt32,
+        startSec: Double = -1.0,
+        endSec: Double = -1.0
+    ) async -> URL? {
+        await exportRecovery.startExport(
+            engine: self,
+            format: format,
+            resolutionDiv: resolutionDiv,
+            startSec: startSec,
+            endSec: endSec
+        )
     }
 
     func saveExportToPhotos(url: URL, isVideo: Bool) async -> Bool {

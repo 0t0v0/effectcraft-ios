@@ -385,9 +385,186 @@ private func runAllTests() async {
     }
     expect(MaskBlendMode.allCases.count == 7, "All 7 Rust MaskBlendModes must be exposed")
 
+    // 15. Phase A: Auto Roto Matte Geometry, Boundary F1, Vision Instance Matching, Occlusion & Thermal Scaling
+    let mw = 40
+    let mh = 40
+    func makeBoxMatte(x0: Int, y0: Int, x1: Int, y1: Int) -> [UInt8] {
+        var m = Array(repeating: UInt8(0), count: mw * mh)
+        for y in max(0, y0)..<min(mh, y1) {
+            for x in max(0, x0)..<min(mw, x1) {
+                m[y * mw + x] = 255
+            }
+        }
+        return m
+    }
+
+    let boxA = makeBoxMatte(x0: 8, y0: 8, x1: 24, y1: 24) // 16x16 subject
+    let boxShifted = makeBoxMatte(x0: 10, y0: 8, x1: 26, y1: 24) // 2px shift
+    let boxDistractor = makeBoxMatte(x0: 30, y0: 30, x1: 39, y1: 39) // far distractor
+    expectApprox(MatteGeometry.computeIoU(predicted: boxA, groundTruth: boxA), 1.0, tol: 1e-6, "Identical matte IoU = 1.0")
+    expectApprox(MatteGeometry.computeDice(predicted: boxA, groundTruth: boxA), 1.0, tol: 1e-6, "Identical matte Dice = 1.0")
+    let shiftIoU = MatteGeometry.computeIoU(predicted: boxShifted, groundTruth: boxA)
+    expect(shiftIoU > 0.70 && shiftIoU < 0.85, "2px shifted 16x16 box IoU should be ~0.77 (got \(shiftIoU))")
+    let bf1 = MatteGeometry.computeBoundaryF1(predicted: boxShifted, groundTruth: boxA, width: mw, height: mh, tolerancePx: 2)
+    expect(bf1 > 0.95, "Boundary F1 within 2px tolerance should be > 0.95 (got \(bf1))")
+
+    // Tap-to-select picks the tightest instance containing the tap
+    let tapMatch = MatteGeometry.selectBestVisionInstance(
+        candidates: [boxDistractor, boxA],
+        priorMatte: nil,
+        targetBox: nil,
+        targetPoint: Vec2D(0.4, 0.4),
+        expectedAreaFraction: nil,
+        width: mw,
+        height: mh
+    )
+    expect(tapMatch.candidateIndex == 1 && !tapMatch.isOccluded, "Tap-to-select must pick matching foreground instance")
+
+    // Temporal tracking picks shifted subject over distractor
+    let statsA = MatteGeometry.computeBoundingBoxAndCentroid(matte: boxA, width: mw, height: mh)!
+    let temporalMatch = MatteGeometry.selectBestVisionInstance(
+        candidates: [boxDistractor, boxShifted],
+        priorMatte: boxA,
+        targetBox: statsA.box,
+        targetPoint: nil,
+        expectedAreaFraction: statsA.areaFraction,
+        width: mw,
+        height: mh
+    )
+    expect(temporalMatch.candidateIndex == 1 && !temporalMatch.isOccluded && temporalMatch.confidence > 0.65, "Temporal match must follow moving subject, not distractor")
+
+    // Full occlusion (only distant distractor present) must flag isOccluded instead of jumping!
+    let occMatch = MatteGeometry.selectBestVisionInstance(
+        candidates: [boxDistractor],
+        priorMatte: boxA,
+        targetBox: statsA.box,
+        targetPoint: nil,
+        expectedAreaFraction: statsA.areaFraction,
+        width: mw,
+        height: mh
+    )
+    expect(occMatch.isOccluded && occMatch.candidateIndex == nil, "Occlusion must be detected instead of jumping to distant distractor")
+
+    // Manual FG/BG correction brush & adaptive refine-edge band + temporal edge stabilization
+    var editableMatte = boxA
+    MatteGeometry.applyManualStrokeCorrection(
+        matte: &editableMatte,
+        width: mw,
+        height: mh,
+        stroke: ManualCorrectionStroke(frame: 0, isForeground: false, normalizedPoints: [Vec2D(0.4, 0.4)], normalizedRadius: 0.12)
+    )
+    expect(editableMatte[16 * mw + 16] == 0, "Background brush stroke must erase matte center")
+    let refineBand = MatteGeometry.generateAdaptiveRefineBand(matte: boxA, width: mw, height: mh, bandRadius: 2)
+    expect(refineBand[8 * mw + 8] == 255 && refineBand[16 * mw + 16] == 0 && refineBand[0] == 0, "Adaptive refine band must mark subject boundary only")
+    let stabilized = MatteGeometry.temporalStabilizeEdge(current: boxShifted, previous: boxA, strength: 0.4)
+    expect(stabilized.count == boxA.count, "Temporal stabilizer preserves matte dimensions")
+    expect(AutoRotoQuality.highQuality.effectiveMaxSide(thermalLevel: 3) < AutoRotoQuality.highQuality.effectiveMaxSide(thermalLevel: 0), "Thermal throttling reduces working resolution under critical heat")
+
+    let confSummary = TrackingConfidenceSummary.compute(from: [
+        0: TrackedFrameMetrics(frame: 0, confidence: 0.95, isOccluded: false),
+        1: TrackedFrameMetrics(frame: 1, confidence: 0.10, isOccluded: true),
+        2: TrackedFrameMetrics(frame: 2, confidence: 0.90, isOccluded: false, isUserCorrected: true),
+    ])
+    expect(confSummary.hasLostTrackingWarning && confSummary.warningFrames == [1] && confSummary.userCorrectedFrames == 1, "TrackingConfidenceSummary flags occluded frame 1 and counts manual correction")
+
+    // 16. Phase B: Atomic Project Save, Corruption Protection & Crash Recovery
+    let recoveryTmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ec_recovery_tests_\(UUID().uuidString)", isDirectory: true)
+    let recoveryMgr = ProjectRecoveryManager(projectsRoot: recoveryTmpRoot, maxCheckpointsPerProject: 3)
+    let projectURL = recoveryTmpRoot.appendingPathComponent("MyEdit.ecproj")
+
+    // Commit valid rev 1
+    let stage1 = recoveryMgr.makeStagingURL(for: projectURL)
+    try? "{\"version\":1,\"name\":\"MyEdit\",\"rev\":1}".write(to: stage1, atomically: true, encoding: .utf8)
+    let res1 = try? recoveryMgr.atomicCommitStagedFile(stagedURL: stage1, to: projectURL, revision: 1, markClean: false)
+    expect(res1 != nil, "Atomic commit rev 1 should succeed")
+    expect(FileManager.default.fileExists(atPath: projectURL.path), "Target .ecproj should exist after atomic commit")
+
+    // Attempt to commit a CORRUPTED / truncated staging file — MUST fail and leave valid rev 1 untouched!
+    let stageCorrupt = recoveryMgr.makeStagingURL(for: projectURL)
+    try? "{\"version\":1,\"broken".write(to: stageCorrupt, atomically: true, encoding: .utf8)
+    var rejectedCorrupt = false
+    do {
+        _ = try recoveryMgr.atomicCommitStagedFile(stagedURL: stageCorrupt, to: projectURL, revision: 2, markClean: false)
+    } catch {
+        rejectedCorrupt = true
+    }
+    expect(rejectedCorrupt, "Corrupted staging file must be rejected")
+    let intactAfterReject = (try? String(contentsOf: projectURL, encoding: .utf8)) ?? ""
+    expect(intactAfterReject.contains("\"rev\":1"), "Valid .ecproj must never be overwritten by corrupted partial save")
+
+    // Commit revs 2, 3, 4 -> verify rolling checkpoint cap (= 3)
+    for rev in UInt64(2)...4 {
+        let st = recoveryMgr.makeStagingURL(for: projectURL)
+        try? "{\"version\":1,\"name\":\"MyEdit\",\"rev\":\(rev)}".write(to: st, atomically: true, encoding: .utf8)
+        _ = try? recoveryMgr.atomicCommitStagedFile(stagedURL: st, to: projectURL, revision: rev, markClean: false)
+    }
+    expect(recoveryMgr.validCheckpoints(for: projectURL).count == 3, "Rolling checkpoints should retain latest 3 valid checkpoints")
+
+    // Simulate crash (cleanShutdown == false) + corrupted main .ecproj -> scan & restore must recover rev 4!
+    try? "TRUNCATED_CRASH_BYTES".write(to: projectURL, atomically: true, encoding: .utf8)
+    let recoveredList = recoveryMgr.scanRecoverableSessions()
+    expect(recoveredList.count == 1 && recoveredList[0].reason == .corruptedMainProject, "Corrupted main project must be detected as recoverable")
+    if let session = recoveredList.first {
+        let restoredURL = try? recoveryMgr.restoreCheckpoint(session)
+        let restoredText = restoredURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        expect(restoredText.contains("\"rev\":4"), "Restoring checkpoint must recover latest valid revision 4")
+    }
+
+    // 17. Phase C: Segmented Export Recovery, SHA-256 Validation & Honest Restart Reporting
+    let exportTmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ec_export_tests_\(UUID().uuidString)", isDirectory: true)
+    let exportStore = ExportCheckpointStore(exportsRoot: exportTmpRoot)
+    var job = exportStore.createJob(
+        projectPath: projectURL.path,
+        projectName: "MyEdit",
+        projectRevision: 4,
+        compId: 100,
+        compName: "MainComp",
+        formatRaw: "h264",
+        fileExtension: "mp4",
+        resolutionDiv: 1,
+        startSec: 0.0,
+        endSec: 12.0,
+        fps: 30.0,
+        segmentDurationSec: 4.0
+    )
+    expect(job.segments.count == 3, "12s video at 4s/segment should plan 3 frame-aligned segments")
+
+    // Commit valid segments 0 and 1
+    for i in 0..<2 {
+        let st = exportStore.stagingSegmentURL(jobId: job.jobId, index: i, ext: "mp4")
+        let fakeVideoBytes = Data(repeating: UInt8(0x41 + i), count: 1024)
+        try? fakeVideoBytes.write(to: st)
+        let ok = exportStore.commitSegment(job: &job, segmentIndex: i, stagingURL: st, renderedDurationSec: 4.0)
+        expect(ok, "Segment \(i) commit should succeed")
+    }
+
+    // With matching project revision & intact segments 0..1 -> MUST resume at segment 2!
+    let resumeOk = exportStore.evaluateResume(job: job, currentProjectPath: projectURL.path, currentRevision: 4)
+    expect(resumeOk == .canResume(nextSegmentIndex: 2, validCompletedCount: 2, totalSegments: 3), "Valid interrupted export must resume at segment index 2")
+
+    // If project revision changed -> MUST honestly refuse resume & require restart!
+    let resumeEdited = exportStore.evaluateResume(job: job, currentProjectPath: projectURL.path, currentRevision: 5)
+    if case .mustRestart(let why) = resumeEdited {
+        expect(!why.isEmpty, "Modified project revision must honestly report restart reason")
+    } else {
+        expect(false, "Modified project revision must never pretend to resume")
+    }
+
+    // If segment 1 is corrupted on disk -> SHA-256 check MUST catch it and require restart!
+    let seg1URL = exportStore.segmentURL(jobId: job.jobId, segment: job.segments[1])
+    try? Data(repeating: 0xFF, count: 1024).write(to: seg1URL)
+    let resumeCorrupt = exportStore.evaluateResume(job: job, currentProjectPath: projectURL.path, currentRevision: 4)
+    if case .mustRestart(let why) = resumeCorrupt {
+        expect(why.contains("SHA-256"), "Corrupted segment must be caught by SHA-256 validation")
+    } else {
+        expect(false, "Corrupted segment must never be resumed")
+    }
+
     // Cleanup temp directories
     try? FileManager.default.removeItem(at: bridge.tempSidecarDir)
     try? FileManager.default.removeItem(at: presetTmpDir)
+    try? FileManager.default.removeItem(at: recoveryTmpRoot)
+    try? FileManager.default.removeItem(at: exportTmpRoot)
 
     print("KeyframeTimelineTests summary: \(passedTests) passed, \(failedTests) failed")
     if failedTests > 0 {

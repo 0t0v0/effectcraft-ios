@@ -3,6 +3,7 @@ import SwiftUI
 struct ViewportCanvasView: View {
     @EnvironmentObject private var engine: EffectCraftEngine
     var maskState: MaskEditorState? = nil
+    var autoTracker: VisionAutoRotoTracker? = nil
 
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
@@ -39,6 +40,7 @@ struct ViewportCanvasView: View {
                                 if let maskState, maskState.isMaskEditMode {
                                     MaskCanvasOverlayView(
                                         maskState: maskState,
+                                        autoTracker: autoTracker,
                                         compWidth: engine.activeComp.map { Double($0.width) } ?? Double(cgImage.width),
                                         compHeight: engine.activeComp.map { Double($0.height) } ?? Double(cgImage.height),
                                         zoomScale: zoomScale

@@ -6,16 +6,18 @@ import SwiftUI
 struct MaskWorkspacePanelView: View {
     @EnvironmentObject private var engine: EffectCraftEngine
     @ObservedObject var maskState: MaskEditorState
+    @ObservedObject var autoTracker: VisionAutoRotoTracker
     var onOpenInKeyframeEditor: ((EffectParameterTrack?) -> Void)?
 
     private enum SubMode: String, CaseIterable, Identifiable {
         case masks = "الماسك (Masks)"
-        case roto = "روتو برش (Roto)"
+        case roto = "روتو تلقائي (Auto Roto)"
         var id: String { rawValue }
     }
 
     @State private var subMode: SubMode = .masks
     @State private var linkFeatherXY: Bool = true
+    @State private var showEdgeRefinement: Bool = true
     @State private var renameTargetMask: LayerMaskState?
     @State private var renameDraft: String = ""
 
@@ -679,31 +681,40 @@ struct MaskWorkspacePanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(AETheme.hairline, lineWidth: 0.8))
     }
 
-    // MARK: - Roto Brush Section
+    // MARK: - Phase A: Auto Roto Tracking & Advanced Edge Refinement Section
 
     private func rotoBrushSection(layer: LayerInfo) -> some View {
         let layerType = layer.type.lowercased()
         let isSupportedLayer = (layerType == "footage" || layerType == "solid" || layerType == "precomp" || layerType == "composition" || layerType == "av" || layerType == "video" || layerType == "image")
+        let summary = autoTracker.confidenceSummary
+        let fps = max(1.0, engine.activeComp?.frameRate ?? 30.0)
+        let curFrame = Int(floor((engine.currentTime - layer.start) * fps + 1e-4))
+        let curMetrics = autoTracker.metrics(for: curFrame)
 
         return VStack(alignment: .leading, spacing: 8) {
-            // Honest technical note (classical color/edge segmentation + propagation, NOT fake AI)
+            // Engine status & Apple Vision Neural Engine banner
             HStack(alignment: .top, spacing: 5) {
-                Image(systemName: "info.circle.fill")
-                    .font(.system(size: 10))
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.cyan)
-                Text("يعتمد الروتو برش على التجزئة اللونية وحواف الصورة مع تتبع وانتشار بين الفريمات، ويمكنك التصحيح اليدوي في أي فريم.")
-                    .font(.system(size: 8.8))
-                    .foregroundStyle(AETheme.textSecondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("التتبع التلقائي عبر Apple Vision (\(autoTracker.lastEngineBackend))")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("اضغط على العنصر في المعاينة لعزله تلقائياً، ثم تتبّعه للأمام أو الخلف مع تصحيح يدوي بأي فريم.")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(AETheme.textSecondary)
+                }
             }
             .padding(6)
-            .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+            .background(Color.cyan.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
 
             if !isSupportedLayer {
                 HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.orange)
-                    Text("فرشاة الروتو تعمل على طبقات الفيديو والصور والألوان والمشاهد (وليس طبقات النص أو النول).")
+                    Text("التتبع التلقائي والروتو يعمل على طبقات الفيديو والصور والألوان والمشاهد فقط.")
                         .font(.system(size: 8.8))
                         .foregroundStyle(.orange)
                 }
@@ -711,22 +722,283 @@ struct MaskWorkspacePanelView: View {
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
             }
 
-            // Brush Mode Picker (FG +, BG -, Refine Edge)
-            HStack(spacing: 4) {
-                rotoBrushButton(.rotoForeground, title: "المقدمة (+)", tint: .green)
-                rotoBrushButton(.rotoBackground, title: "الخلفية (-)", tint: .red)
-                rotoBrushButton(.rotoRefineEdge, title: "تنعيم الحواف", tint: .cyan)
+            // Primary Tools: Vision Auto Select + FG + BG + Refine Edge
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 2), spacing: 4) {
+                rotoBrushButton(.autoRotoSelect, title: "تحديد تلقائي (Vision)", tint: .purple)
+                rotoBrushButton(.rotoRefineEdge, title: "تنعيم الحواف/الشعر", tint: .cyan)
+                rotoBrushButton(.rotoForeground, title: "فرشاة المقدمة (+)", tint: .green)
+                rotoBrushButton(.rotoBackground, title: "فرشاة الخلفية (-)", tint: .red)
             }
 
-            // Brush Diameter & Refine Edge Diameter
+            // Tracking Accuracy / Quality + Frame Span
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("حجم الفرشاة")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("دقة التتبع وجودة المعالجة")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(AETheme.textSecondary)
+                    Spacer()
+                    Text("المدى: ±\(autoTracker.frameSpanRadius) فريم")
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(AETheme.blue)
+                }
+                HStack(spacing: 3) {
+                    ForEach(AutoRotoQuality.allCases) { q in
+                        let active = autoTracker.quality == q
+                        Button {
+                            autoTracker.quality = q
+                            Task { await autoTracker.applyEdgeRefinementToEngine(engine: engine, layerId: layer.id) }
+                        } label: {
+                            Text(q.arabicLabel)
+                                .font(.system(size: 8.8, weight: active ? .bold : .medium))
+                                .foregroundStyle(active ? .black : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(active ? Color.cyan : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                }
+                HStack(spacing: 4) {
+                    ForEach([15, 30, 60], id: \.self) { radius in
+                        let active = autoTracker.frameSpanRadius == radius
+                        Button {
+                            autoTracker.frameSpanRadius = radius
+                        } label: {
+                            Text("±\(radius)f")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(active ? .black : AETheme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 3)
+                                .background(active ? AETheme.keyYellow : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                }
+            }
+
+            // Progress Bar or Temporal Tracking Actions (Forward / Both / Backward / Full Layer)
+            if autoTracker.isTracking {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(autoTracker.progressLabel)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("إيقاف") {
+                            autoTracker.cancelTracking()
+                        }
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.red)
+                    }
+                    ProgressView(value: autoTracker.progress)
+                        .tint(.cyan)
+                }
+                .padding(6)
+                .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 5))
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("التتبع عبر الفريمات (Temporal Tracking)")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(AETheme.textSecondary)
+
+                    HStack(spacing: 4) {
+                        Button {
+                            autoTracker.trackAcrossFrames(engine: engine, layerId: layer.id, direction: .backward)
+                        } label: {
+                            Label("للخلف", systemImage: "backward.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(AETheme.blue.opacity(0.35), in: RoundedRectangle(cornerRadius: 5))
+                        }
+
+                        Button {
+                            autoTracker.trackAcrossFrames(engine: engine, layerId: layer.id, direction: .bidirectional)
+                        } label: {
+                            Label("تتبع تلقائي", systemImage: "arrow.left.and.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(AETheme.blue, in: RoundedRectangle(cornerRadius: 5))
+                        }
+
+                        Button {
+                            autoTracker.trackAcrossFrames(engine: engine, layerId: layer.id, direction: .forward)
+                        } label: {
+                            Label("للأمام", systemImage: "forward.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(AETheme.blue.opacity(0.35), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                    }
+
+                    Button {
+                        autoTracker.trackAcrossFrames(engine: engine, layerId: layer.id, direction: .bidirectional, fullLayer: true)
+                    } label: {
+                        Label("تتبع كامل مدة الطبقة مع حفظ التصحيحات", systemImage: "film.stack")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(Color.purple.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+            }
+
+            // Tracking Confidence Telemetry & Lost-Tracking Warnings
+            if summary.totalFrames > 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("دقة التتبع (Confidence)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AETheme.textSecondary)
+                        Spacer()
+                        let avgPct = Int((summary.averageConfidence * 100).rounded())
+                        Text("المتوسط \(avgPct)% • \(summary.totalFrames) فريم")
+                            .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                            .foregroundStyle(avgPct >= 70 ? .green : (avgPct >= 45 ? .orange : .red))
+                    }
+
+                    if let cm = curMetrics {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(cm.isOccluded ? Color.red : (cm.confidence < 0.45 ? Color.orange : Color.green))
+                                .frame(width: 6, height: 6)
+                            Text("فريم \(curFrame): \(cm.isOccluded ? "مخفي/مفقود" : "\(Int(cm.confidence * 100))%")")
+                                .font(.system(size: 8.8, design: .monospaced))
+                                .foregroundStyle(.white)
+                            if cm.isUserCorrected {
+                                Text("مصحّح يدوياً ✓")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(.cyan)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.cyan.opacity(0.18), in: Capsule())
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    if summary.hasLostTrackingWarning {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.orange)
+                                Text("تحذير فقدان/ضعف التتبع في \(summary.warningFrames.count) فريم — اضغط للقفز والتصحيح:")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.orange)
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 4) {
+                                    ForEach(summary.warningFrames.prefix(12), id: \.self) { wf in
+                                        Button {
+                                            let targetTime = layer.start + Double(wf) / fps
+                                            Task { await engine.seek(to: targetTime) }
+                                        } label: {
+                                            Text("F\(wf)")
+                                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(.black)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 2)
+                                                .background(Color.orange, in: RoundedRectangle(cornerRadius: 3))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(5)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                .padding(6)
+                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 5))
+            }
+
+            Divider().overlay(AETheme.hairline)
+
+            // Advanced Edge Refinement (Hair / Feather / Reduce Chatter / Color Decontamination)
+            DisclosureGroup(isExpanded: $showEdgeRefinement) {
+                VStack(alignment: .leading, spacing: 5) {
+                    edgeSliderRow(
+                        title: "تنعيم الحواف (Feather)",
+                        value: $autoTracker.edgeSettings.feather,
+                        range: 0...40,
+                        suffix: "px",
+                        layerId: layer.id
+                    )
+                    edgeSliderRow(
+                        title: "إزاحة الحافة (Shift Edge)",
+                        value: $autoTracker.edgeSettings.shiftEdge,
+                        range: -50...50,
+                        suffix: "%",
+                        layerId: layer.id
+                    )
+                    edgeSliderRow(
+                        title: "تثبيت الحواف (Reduce Chatter)",
+                        value: $autoTracker.edgeSettings.reduceChatter,
+                        range: 0...100,
+                        suffix: "%",
+                        layerId: layer.id
+                    )
+                    edgeSliderRow(
+                        title: "تفاصيل الشعر (Refine Smooth)",
+                        value: $autoTracker.edgeSettings.refineSmooth,
+                        range: 0...10,
+                        suffix: "px",
+                        layerId: layer.id
+                    )
+                    Toggle(isOn: Binding(
+                        get: { autoTracker.edgeSettings.decontaminateColors },
+                        set: { v in
+                            autoTracker.edgeSettings.decontaminateColors = v
+                            Task { await autoTracker.applyEdgeRefinementToEngine(engine: engine, layerId: layer.id) }
+                        }
+                    )) {
+                        Text("إزالة هالات الخلفية (Decontaminate)")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .tint(.cyan)
+
+                    if autoTracker.edgeSettings.decontaminateColors {
+                        edgeSliderRow(
+                            title: "قوة إزالة الهالة",
+                            value: $autoTracker.edgeSettings.decontaminationAmount,
+                            range: 0...100,
+                            suffix: "%",
+                            layerId: layer.id
+                        )
+                        edgeSliderRow(
+                            title: "نطاق إزالة الهالة",
+                            value: $autoTracker.edgeSettings.decontaminationRadius,
+                            range: 0...20,
+                            suffix: "px",
+                            layerId: layer.id
+                        )
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("تحسين الحواف والشعر وإزالة الهالات")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+
+            Divider().overlay(AETheme.hairline)
+
+            // Brush Sizes & View Mode
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("حجم فرشاة التصحيح")
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.white)
                     Spacer()
                     Text("\(Int(maskState.roto.brushDiameter)) px")
-                        .font(.system(size: 9.5, design: .monospaced))
+                        .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(AETheme.blue)
                 }
                 Slider(
@@ -742,114 +1014,39 @@ struct MaskWorkspacePanelView: View {
                 .tint(.green)
 
                 HStack {
-                    Text("حجم فرشاة الحواف")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("عرض المعاينة")
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.white)
                     Spacer()
-                    Text("\(Int(maskState.roto.refineDiameter)) px")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.cyan)
-                }
-                Slider(
-                    value: Binding(
-                        get: { maskState.roto.refineDiameter },
-                        set: { val in
-                            maskState.roto.refineDiameter = val
-                            Task { await engine.setRotoOptions(refineDiameter: val) }
-                        }
-                    ),
-                    in: 4...120
-                )
-                .tint(.cyan)
-            }
-
-            // View Mode
-            HStack {
-                Text("عرض المعاينة")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                Menu {
-                    ForEach(RotoViewMode.allCases) { vm in
-                        Button {
-                            maskState.roto.viewMode = vm
-                            Task { await engine.setRotoOptions(view: vm.rawValue) }
-                        } label: {
-                            if maskState.roto.viewMode == vm {
-                                Label(vm.arabicLabel, systemImage: "checkmark")
-                            } else {
-                                Text(vm.arabicLabel)
+                    Menu {
+                        ForEach(RotoViewMode.allCases) { vm in
+                            Button {
+                                maskState.roto.viewMode = vm
+                                Task { await engine.setRotoOptions(view: vm.rawValue) }
+                            } label: {
+                                if maskState.roto.viewMode == vm {
+                                    Label(vm.arabicLabel, systemImage: "checkmark")
+                                } else {
+                                    Text(vm.arabicLabel)
+                                }
                             }
                         }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(maskState.roto.viewMode.arabicLabel)
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
-                }
-            }
-
-            Divider().overlay(AETheme.hairline)
-
-            // Propagation controls across nearby frames
-            VStack(alignment: .leading, spacing: 5) {
-                Text("انتشار التحديد عبر الفريمات (Propagate)")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(AETheme.textSecondary)
-
-                HStack(spacing: 4) {
-                    Button {
-                        Task {
-                            await engine.propagateRoto(layerId: layer.id, direction: "backward", wait: true)
-                            maskState.syncRotoStatus(from: engine.snapshot)
-                        }
                     } label: {
-                        Label("للخلف", systemImage: "backward.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(AETheme.blue.opacity(0.32), in: RoundedRectangle(cornerRadius: 5))
-                    }
-
-                    Button {
-                        Task {
-                            await engine.propagateRoto(layerId: layer.id, direction: "both", wait: true)
-                            maskState.syncRotoStatus(from: engine.snapshot)
+                        HStack(spacing: 3) {
+                            Text(maskState.roto.viewMode.arabicLabel)
+                                .font(.system(size: 9, weight: .semibold))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 7.5))
                         }
-                    } label: {
-                        Label("الاتجاهين", systemImage: "arrow.left.and.right")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(AETheme.blue, in: RoundedRectangle(cornerRadius: 5))
-                    }
-
-                    Button {
-                        Task {
-                            await engine.propagateRoto(layerId: layer.id, direction: "forward", wait: true)
-                            maskState.syncRotoStatus(from: engine.snapshot)
-                        }
-                    } label: {
-                        Label("للأمام", systemImage: "forward.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(AETheme.blue.opacity(0.32), in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
                     }
                 }
             }
 
-            // Freeze / Clear Strokes
+            // Freeze / Clear Frame / Reset All
             HStack(spacing: 5) {
                 Button {
                     let targetFreeze = !maskState.roto.isFrozen
@@ -859,7 +1056,7 @@ struct MaskWorkspacePanelView: View {
                     }
                 } label: {
                     Label(maskState.roto.isFrozen ? "فك التجميد" : "تجميد (Freeze)", systemImage: "snowflake")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(maskState.roto.isFrozen ? .black : .white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
@@ -867,17 +1064,16 @@ struct MaskWorkspacePanelView: View {
                 }
 
                 Button {
-                    let fps = max(1.0, engine.activeComp?.frameRate ?? 30.0)
-                    let curFrame = Int(round((engine.currentTime - layer.start) * fps))
                     Task {
                         await engine.clearRotoStrokes(layerId: layer.id, frame: max(0, curFrame))
+                        autoTracker.userCorrections.removeValue(forKey: curFrame)
                         maskState.syncRotoStatus(from: engine.snapshot)
                     }
                 } label: {
                     Text("مسح الفريم")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.orange)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 5)
                         .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
                 }
@@ -885,13 +1081,14 @@ struct MaskWorkspacePanelView: View {
                 Button(role: .destructive) {
                     Task {
                         await engine.clearRotoStrokes(layerId: layer.id, frame: nil)
+                        autoTracker.resetTrackingState(for: layer.id)
                         maskState.syncRotoStatus(from: engine.snapshot)
                     }
                 } label: {
-                    Text("مسح الكل")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("إعادة ضبط")
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.red)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 5)
                         .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
                 }
@@ -900,6 +1097,40 @@ struct MaskWorkspacePanelView: View {
         .padding(7)
         .background(AETheme.panelDark.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(AETheme.hairline, lineWidth: 0.8))
+        .task(id: layer.id) {
+            await autoTracker.syncFromEngine(engine: engine, layerId: layer.id)
+        }
+    }
+
+    private func edgeSliderRow(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        suffix: String,
+        layerId: UInt64
+    ) -> some View {
+        VStack(spacing: 1) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 8.8, weight: .medium))
+                    .foregroundStyle(AETheme.textPrimary)
+                Spacer()
+                Text(String(format: "%.1f%@", value.wrappedValue, suffix))
+                    .font(.system(size: 8.8, design: .monospaced))
+                    .foregroundStyle(AETheme.blue)
+            }
+            Slider(
+                value: Binding(
+                    get: { value.wrappedValue },
+                    set: { v in
+                        value.wrappedValue = v
+                        Task { await autoTracker.applyEdgeRefinementToEngine(engine: engine, layerId: layerId) }
+                    }
+                ),
+                in: range
+            )
+            .tint(AETheme.blue)
+        }
     }
 
     // MARK: - Reusable Sub-Controls

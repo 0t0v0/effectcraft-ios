@@ -13,6 +13,7 @@ import SwiftUI
 struct MaskCanvasOverlayView: View {
     @EnvironmentObject private var engine: EffectCraftEngine
     @ObservedObject var maskState: MaskEditorState
+    var autoTracker: VisionAutoRotoTracker? = nil
 
     let compWidth: Double
     let compHeight: Double
@@ -45,6 +46,12 @@ struct MaskCanvasOverlayView: View {
                         ctx: &ctx,
                         canvasSize: canvasSize,
                         masks: masks,
+                        transform: layerTransform,
+                        invZoom: invZoom
+                    )
+                    drawTrackedObjectOverlay(
+                        ctx: &ctx,
+                        canvasSize: canvasSize,
                         transform: layerTransform,
                         invZoom: invZoom
                     )
@@ -276,6 +283,52 @@ struct MaskCanvasOverlayView: View {
         }
     }
 
+    private func drawTrackedObjectOverlay(
+        ctx: inout GraphicsContext,
+        canvasSize: CGSize,
+        transform: LayerTransform2D,
+        invZoom: CGFloat
+    ) {
+        guard let tracker = autoTracker,
+              let lid = engine.selectedLayerId,
+              tracker.activeLayerId == lid,
+              let layer = engine.selectedLayer
+        else { return }
+
+        let fps = max(1.0, engine.activeComp?.frameRate ?? 30.0)
+        let curFrame = Int(floor((engine.currentTime - layer.start) * fps + 1e-4))
+        guard let metrics = tracker.metrics(for: curFrame), let box = metrics.boundingBox else { return }
+
+        let lw = engine.snapshot?.selectedLayerSize?.first ?? compWidth
+        let lh = (engine.snapshot?.selectedLayerSize?.count ?? 0) > 1 ? (engine.snapshot?.selectedLayerSize?[1] ?? compHeight) : compHeight
+        let tl = layerToOverlay(Vec2D(box.minX * lw, box.minY * lh), canvasSize: canvasSize, transform: transform)
+        let tr = layerToOverlay(Vec2D(box.maxX * lw, box.minY * lh), canvasSize: canvasSize, transform: transform)
+        let br = layerToOverlay(Vec2D(box.maxX * lw, box.maxY * lh), canvasSize: canvasSize, transform: transform)
+        let bl = layerToOverlay(Vec2D(box.minX * lw, box.maxY * lh), canvasSize: canvasSize, transform: transform)
+
+        var boxPath = Path()
+        boxPath.move(to: tl)
+        boxPath.addLine(to: tr)
+        boxPath.addLine(to: br)
+        boxPath.addLine(to: bl)
+        boxPath.closeSubpath()
+
+        let boxColor: Color = metrics.isOccluded
+            ? .red
+            : (metrics.confidence < 0.45 ? .orange : (metrics.isUserCorrected ? .cyan : .green))
+        ctx.stroke(
+            boxPath,
+            with: .color(boxColor.opacity(0.92)),
+            style: StrokeStyle(lineWidth: 1.8 * invZoom, dash: metrics.isOccluded ? [5 * invZoom, 4 * invZoom] : [8 * invZoom, 3 * invZoom])
+        )
+
+        if let c = metrics.centroid {
+            let cs = layerToOverlay(Vec2D(c.x * lw, c.y * lh), canvasSize: canvasSize, transform: transform)
+            let r = 4.5 * invZoom
+            ctx.fill(Path(ellipseIn: CGRect(x: cs.x - r, y: cs.y - r, width: r * 2, height: r * 2)), with: .color(boxColor))
+        }
+    }
+
     private func drawLiveDraftOverlays(
         ctx: inout GraphicsContext,
         canvasSize: CGSize,
@@ -408,7 +461,6 @@ struct MaskCanvasOverlayView: View {
 
         case .select:
             if dragTarget == nil {
-                // Try hitting handles & vertices on selected unlocked mask first
                 if let sel = resolvedSelectedMask(in: masks), !sel.locked {
                     if let target = hitTestHandlesAndVertices(
                         at: value.startLocation,
@@ -427,7 +479,6 @@ struct MaskCanvasOverlayView: View {
                         }
                     }
                 }
-                // Otherwise check if user tapped another mask to select it
                 if dragTarget == nil {
                     if let picked = pickMask(at: value.startLocation, masks: masks, canvasSize: canvasSize, transform: transform, hitRadius: hitRadius) {
                         maskState.selectedMaskUid = picked.uid
@@ -499,7 +550,7 @@ struct MaskCanvasOverlayView: View {
                 maskState.activeStrokePointsLayer = [currentLayer]
             }
 
-        case .addVertex, .deleteVertex, .convertVertex:
+        case .addVertex, .deleteVertex, .convertVertex, .autoRotoSelect:
             break
         }
     }
@@ -519,6 +570,14 @@ struct MaskCanvasOverlayView: View {
         let endLayer = overlayToLayer(value.location, canvasSize: canvasSize, transform: transform)
 
         switch maskState.activeTool {
+        case .autoRotoSelect:
+            if let tracker = autoTracker {
+                Task {
+                    await tracker.selectObjectOnPreview(engine: engine, layerId: lid, layerPoint: endLayer)
+                    maskState.syncRotoStatus(from: engine.snapshot)
+                }
+            }
+
         case .pen:
             let start = penStartLayer ?? endLayer
             let outT = penOutTangentLayer
@@ -732,29 +791,34 @@ struct MaskCanvasOverlayView: View {
             var pts = maskState.activeStrokePointsLayer
             maskState.activeStrokePointsLayer = []
             if pts.isEmpty { pts = [endLayer] }
-            let kind: String
-            let radius: Double
-            switch maskState.activeTool {
-            case .rotoForeground:
-                kind = "fg"
-                radius = max(2.0, maskState.roto.brushDiameter * 0.5)
-            case .rotoBackground:
-                kind = "bg"
-                radius = max(2.0, maskState.roto.brushDiameter * 0.5)
-            case .rotoRefineEdge:
-                kind = "refine"
-                radius = max(2.0, maskState.roto.refineDiameter * 0.5)
-            default:
-                return
-            }
-            Task {
-                await engine.paintRotoStroke(
-                    layerId: lid,
-                    kind: kind,
-                    points: pts.map(\.array),
-                    radius: radius
-                )
-                maskState.syncRotoStatus(from: engine.snapshot)
+            let radius: Double = (maskState.activeTool == .rotoRefineEdge)
+                ? max(2.0, maskState.roto.refineDiameter * 0.5)
+                : max(2.0, maskState.roto.brushDiameter * 0.5)
+
+            if (maskState.activeTool == .rotoForeground || maskState.activeTool == .rotoBackground),
+               let tracker = autoTracker
+            {
+                let isFg = (maskState.activeTool == .rotoForeground)
+                Task {
+                    await tracker.applyManualCorrectionStroke(
+                        engine: engine,
+                        layerId: lid,
+                        pointsLayer: pts,
+                        radiusLayer: radius,
+                        isForeground: isFg
+                    )
+                    maskState.syncRotoStatus(from: engine.snapshot)
+                }
+            } else {
+                Task {
+                    await engine.paintRotoStroke(
+                        layerId: lid,
+                        kind: "refine",
+                        points: pts.map(\.array),
+                        radius: radius
+                    )
+                    maskState.syncRotoStatus(from: engine.snapshot)
+                }
             }
         }
     }

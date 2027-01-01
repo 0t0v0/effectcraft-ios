@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ExportSheet: View {
     @EnvironmentObject private var engine: EffectCraftEngine
+    @ObservedObject var exportRecovery: ExportRecoveryManager
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedFormat: ExportFormatOption = .h264
@@ -13,6 +14,62 @@ struct ExportSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                // Phase C: Interrupted Segmented Export Recovery Banner
+                if let pending = exportRecovery.recoverableJob, !exportRecovery.isExporting {
+                    Section("استئناف تصدير سابق (Export Recovery)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .foregroundStyle(.orange)
+                                Text("\(pending.compName) — \(pending.formatRaw.uppercased())")
+                                    .font(.subheadline.weight(.bold))
+                                Spacer()
+                                Text("\(pending.completedSegmentCount)/\(pending.segments.count) أجزاء")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.orange)
+                            }
+                            ProgressView(value: pending.progressFraction)
+                                .tint(.orange)
+                            Text("توقف عند \(pending.updatedAt.formatted(date: .abbreviated, time: .shortened)) — سيتم التحقق من سلامة كل جزء بـ SHA-256 قبل الاستئناف.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Button {
+                                    Task { await runResume() }
+                                } label: {
+                                    Label("استئناف التصدير", systemImage: "play.fill")
+                                        .font(.caption.weight(.bold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+
+                                Button(role: .destructive) {
+                                    exportRecovery.discardRecoverableJob()
+                                } label: {
+                                    Text("تجاهل وحذف")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                // Honest Restart Notice (when validation detects modified project or corrupted/missing segment)
+                if let notice = exportRecovery.restartNotice {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.yellow)
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+
                 if let comp = engine.activeComp {
                     Section("تفاصيل المشهد") {
                         LabeledContent("الاسم", value: comp.name)
@@ -22,7 +79,7 @@ struct ExportSheet: View {
                     }
                 }
 
-                Section("إعدادات التصدير (محرك Rust)") {
+                Section("إعدادات التصدير (محرك Rust + حفظ الأجزاء)") {
                     Picker("الصيغة", selection: $selectedFormat) {
                         ForEach(ExportFormatOption.allCases) { fmt in
                             Text(fmt.displayName).tag(fmt)
@@ -41,14 +98,41 @@ struct ExportSheet: View {
                 }
 
                 Section {
-                    if engine.isExporting {
-                        HStack(spacing: 12) {
-                            ProgressView()
+                    if exportRecovery.isExporting {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                ProgressView()
+                                    .tint(Color.accentColor)
+                                Text(exportRecovery.statusText.isEmpty ? "جاري الرندر والتصدير..." : exportRecovery.statusText)
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("\(Int((exportRecovery.progress * 100).rounded()))%")
+                                    .font(.caption.monospaced().weight(.bold))
+                            }
+                            ProgressView(value: exportRecovery.progress)
                                 .tint(Color.accentColor)
-                            Text("جاري الرندر والتصدير بمحرك EffectCraft...")
-                                .font(.subheadline)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    exportRecovery.requestPause()
+                                } label: {
+                                    Label("إيقاف مؤقت وحفظ التقدم", systemImage: "pause.fill")
+                                        .font(.caption.weight(.bold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.orange)
+
+                                Button(role: .destructive) {
+                                    exportRecovery.requestCancel()
+                                } label: {
+                                    Label("إلغاء", systemImage: "xmark")
+                                        .font(.caption.weight(.bold))
+                                }
+                                .buttonStyle(.bordered)
+                            }
                         }
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 4)
                     } else {
                         Button {
                             Task { await runExport() }
@@ -61,10 +145,10 @@ struct ExportSheet: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } footer: {
-                    Text("يستخدم مشفّرات EffectCraft المدمجة (H.264, HEVC, AV1, ProRes, VP9, GIF, Lottie) بدون الحاجة لـ FFmpeg.")
+                    Text("التصدير المجزّأ لصيغ الفيديو (H.264 / HEVC / ProRes) يحفظ التقدم بعد كل جزء مع تحقق SHA-256 واستمرار بالخلفية ضمن حدود iOS، والدمج النهائي يتم بدون إعادة ترميز.")
                 }
 
-                if let url = exportedURL {
+                if let url = exportedURL ?? exportRecovery.completedOutputURL {
                     Section("اكتمل التصدير بنجاح") {
                         Label(url.lastPathComponent, systemImage: "checkmark.seal.fill")
                             .foregroundStyle(.green)
@@ -99,6 +183,9 @@ struct ExportSheet: View {
                     Button("إغلاق") { dismiss() }
                 }
             }
+            .onAppear {
+                exportRecovery.configure(exportsDirectory: engine.exportsDirectory())
+            }
         }
     }
 
@@ -110,11 +197,17 @@ struct ExportSheet: View {
             start = wa[0]
             end = wa[1]
         }
-        exportedURL = await engine.exportComposition(
+        exportedURL = await exportRecovery.startExport(
+            engine: engine,
             format: selectedFormat,
             resolutionDiv: resolutionDiv,
             startSec: start,
             endSec: end
         )
+    }
+
+    private func runResume() async {
+        savedToPhotos = false
+        exportedURL = await exportRecovery.resumeRecoverableJob(engine: engine)
     }
 }

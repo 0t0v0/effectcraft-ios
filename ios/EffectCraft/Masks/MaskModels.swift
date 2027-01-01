@@ -54,6 +54,7 @@ public enum MaskToolMode: String, CaseIterable, Identifiable, Hashable, Sendable
     case rectangle
     case ellipse
     case freehand
+    case autoRotoSelect
     case rotoForeground
     case rotoBackground
     case rotoRefineEdge
@@ -70,6 +71,7 @@ public enum MaskToolMode: String, CaseIterable, Identifiable, Hashable, Sendable
         case .rectangle: return "مستطيل"
         case .ellipse: return "دائرة"
         case .freehand: return "رسم حر"
+        case .autoRotoSelect: return "تحديد تلقائي"
         case .rotoForeground: return "روتو +"
         case .rotoBackground: return "روتو -"
         case .rotoRefineEdge: return "حواف"
@@ -86,6 +88,7 @@ public enum MaskToolMode: String, CaseIterable, Identifiable, Hashable, Sendable
         case .rectangle: return "rectangle.dashed"
         case .ellipse: return "circle.dashed"
         case .freehand: return "scribble.variable"
+        case .autoRotoSelect: return "sparkles.rectangle.stack"
         case .rotoForeground: return "paintbrush.pointed.fill"
         case .rotoBackground: return "eraser.fill"
         case .rotoRefineEdge: return "wand.and.rays"
@@ -94,7 +97,7 @@ public enum MaskToolMode: String, CaseIterable, Identifiable, Hashable, Sendable
 
     public var isRotoTool: Bool {
         switch self {
-        case .rotoForeground, .rotoBackground, .rotoRefineEdge: return true
+        case .autoRotoSelect, .rotoForeground, .rotoBackground, .rotoRefineEdge: return true
         default: return false
         }
     }

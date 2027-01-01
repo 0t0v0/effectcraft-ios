@@ -26,6 +26,9 @@ struct ProjectsHomeView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
+                        if !engine.recoverableSessions.isEmpty {
+                            recoverySessionsBanner
+                        }
                         newProjectHeroCard
                         myProjectsSection
                         optionalTemplatesSection
@@ -97,6 +100,69 @@ struct ProjectsHomeView: View {
                 Text("سيتم حذف المشروع «\(projectToDelete?.name ?? "")» نهائياً من آيفونك.")
             }
         }
+    }
+
+    // MARK: - Phase B: Crash & Auto-Save Recovery Banner
+
+    private var recoverySessionsBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.counterclockwise.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("استعادة مشروع بعد إغلاق غير متوقع")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text("تم العثور على نسخ حفظ تلقائي سليمة وموثّقة بـ SHA-256.")
+                        .font(.caption2)
+                        .foregroundStyle(AETheme.textSecondary)
+                }
+                Spacer()
+            }
+
+            ForEach(engine.recoverableSessions) { session in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.projectName)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                        Text(session.reason.arabicDescription)
+                            .font(.caption2)
+                            .foregroundStyle(.orange.opacity(0.92))
+                        Text("نقطة حفظ: \(session.checkpoint.savedAt.formatted(date: .abbreviated, time: .shortened)) • rev \(session.checkpoint.revision)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(AETheme.textSecondary)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await engine.restoreRecoverableSession(session) }
+                    } label: {
+                        Text("استعادة")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.orange, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    Button {
+                        engine.dismissRecoverableSession(session)
+                    } label: {
+                        Text("تجاهل")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AETheme.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+                .padding(10)
+                .background(AETheme.panelDark, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.55), lineWidth: 1))
     }
 
     // MARK: - New Project Hero Button
