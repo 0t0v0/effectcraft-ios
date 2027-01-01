@@ -253,6 +253,34 @@ impl IosSession {
             None
         };
 
+        // Enrich snapshot with mask lock/color/rotoBezier metadata and exact layer bounds
+        // for precision screen-to-layer coordinate mapping in the iOS Pen/Mask/Roto tools.
+        let mut mask_meta = serde_json::Map::new();
+        let mut selected_layer_size: Option<[f64; 2]> = None;
+        if let Some(cid) = s.active_comp_id()
+            && let Some(c) = s.project.comp(cid)
+            && let Some(&lid) = s.state.selected_layers.first()
+            && let Some(l) = c.layer(lid)
+        {
+            let (bounds_sz, _) = effectcraft_render::effect_bounds(&s.project, c, l);
+            selected_layer_size = Some([bounds_sz[0] as f64, bounds_sz[1] as f64]);
+            if let Some(masks) = l.props.sub("masks") {
+                for g in masks.groups() {
+                    if let effectcraft_project::GroupKind::Mask { locked, color, roto_bezier, .. } = &g.kind {
+                        mask_meta.insert(
+                            g.uid.to_string(),
+                            json!({
+                                "locked": locked,
+                                "color": color,
+                                "rotoBezier": roto_bezier,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+
+        let roto_status = s.execute("roto.status", json!({})).ok();
         let render_progress = s.execute("renderQueue.progress", json!({})).ok();
         let can_undo = !s.history.undo.is_empty();
         let can_redo = !s.history.redo.is_empty();
@@ -264,6 +292,9 @@ impl IosSession {
             "summary": summary,
             "comp": comp,
             "selectedLayerTree": selected_layer_tree,
+            "maskMeta": mask_meta,
+            "selectedLayerSize": selected_layer_size,
+            "rotoStatus": roto_status,
             "capabilities": capabilities,
             "renderProgress": render_progress,
         }))

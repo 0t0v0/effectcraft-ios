@@ -796,6 +796,220 @@ final class EffectCraftEngine: ObservableObject {
         }
     }
 
+    // MARK: - Phase 3: Professional Masking, Bezier Path Editing & Roto Brush Commands
+
+    func addShapeMask(shape: String, rect: [Double]? = nil, mode: String = "Add", label: String) async {
+        guard let lid = selectedLayerId else {
+            errorMessage = "اختر طبقة أولاً لإضافة ماسك"
+            return
+        }
+        var params: [String: Any] = ["layer": lid, "shape": shape, "mode": mode]
+        if let rect, rect.count == 4 {
+            params["rect"] = rect
+        } else {
+            params["fitToLayer"] = true
+        }
+        if await execute("layer.addMask", params: params, refresh: true) {
+            statusMessage = "تم إضافة \(label)"
+        }
+    }
+
+    @discardableResult
+    func createMaskFromPath(
+        vertices: [[Double]],
+        inTangents: [[Double]]? = nil,
+        outTangents: [[Double]]? = nil,
+        closed: Bool = false,
+        mode: String = "Add"
+    ) async -> Bool {
+        guard let lid = selectedLayerId, !vertices.isEmpty else { return false }
+        var params: [String: Any] = [
+            "layer": lid,
+            "vertices": vertices,
+            "closed": closed,
+            "mode": mode,
+        ]
+        if let inTangents { params["inTangents"] = inTangents }
+        if let outTangents { params["outTangents"] = outTangents }
+        return await execute("mask.new", params: params, refresh: true)
+    }
+
+    func addMaskVertex(
+        layerId: UInt64,
+        maskUid: UInt64,
+        point: [Double],
+        inTangent: [Double] = [0, 0],
+        outTangent: [Double] = [0, 0],
+        index: Int? = nil
+    ) async {
+        var params: [String: Any] = [
+            "layer": layerId,
+            "mask": maskUid,
+            "point": point,
+            "in": inTangent,
+            "out": outTangent,
+        ]
+        if let index { params["index"] = index }
+        _ = await execute("mask.addVertex", params: params, refresh: true)
+    }
+
+    func setMaskVertex(
+        layerId: UInt64,
+        maskUid: UInt64,
+        index: Int,
+        point: [Double]? = nil,
+        inTangent: [Double]? = nil,
+        outTangent: [Double]? = nil,
+        mergeKey: String? = nil
+    ) async {
+        var params: [String: Any] = [
+            "layer": layerId,
+            "mask": maskUid,
+            "index": index,
+        ]
+        if let point { params["point"] = point }
+        if let inTangent { params["in"] = inTangent }
+        if let outTangent { params["out"] = outTangent }
+        if let mergeKey { params["merge"] = mergeKey }
+        _ = await execute("mask.setVertex", params: params, refresh: false)
+        await renderCurrentFrame()
+        await refreshSnapshot()
+    }
+
+    func insertMaskVertex(layerId: UInt64, maskUid: UInt64, segment: Int, t: Double = 0.5) async {
+        let clamped = min(max(t, 0.05), 0.95)
+        if await execute("mask.insertVertex", params: ["layer": layerId, "mask": maskUid, "segment": segment, "t": clamped], refresh: true) {
+            statusMessage = "تمت إضافة نقطة على المسار"
+        }
+    }
+
+    func deleteMaskVertex(layerId: UInt64, maskUid: UInt64, index: Int) async {
+        let verts: [[String: Any]] = [["layer": layerId, "mask": maskUid, "index": index]]
+        if await execute("mask.deleteVertices", params: ["vertices": verts], refresh: true) {
+            statusMessage = "تم حذف النقطة"
+        }
+    }
+
+    func convertMaskVertex(layerId: UInt64, maskUid: UInt64, index: Int, smooth: Bool) async {
+        if await execute("mask.convertVertex", params: ["layer": layerId, "mask": maskUid, "index": index, "smooth": smooth], refresh: true) {
+            statusMessage = smooth ? "تم تحويل النقطة إلى ناعمة (Smooth)" : "تم تحويل النقطة إلى زاوية (Corner)"
+        }
+    }
+
+    func setMaskClosed(layerId: UInt64, maskUid: UInt64, closed: Bool) async {
+        if await execute("mask.setClosed", params: ["layer": layerId, "mask": maskUid, "closed": closed], refresh: true) {
+            statusMessage = closed ? "تم إغلاق مسار الماسك" : "تم فتح مسار الماسك"
+        }
+    }
+
+    func setMaskMode(layerId: UInt64, maskUid: UInt64, mode: String) async {
+        _ = await execute("layer.mask.mode", params: ["layer": layerId, "mask": maskUid, "mode": mode], refresh: true)
+    }
+
+    func toggleMaskInvert(layerId: UInt64, maskUid: UInt64, value: Bool? = nil) async {
+        var params: [String: Any] = ["layer": layerId, "mask": maskUid]
+        if let value { params["value"] = value }
+        _ = await execute("layer.mask.invert", params: params, refresh: true)
+    }
+
+    func toggleMaskLock(layerId: UInt64, maskUid: UInt64, value: Bool? = nil) async {
+        var params: [String: Any] = ["layer": layerId, "mask": maskUid]
+        if let value { params["value"] = value }
+        _ = await execute("layer.mask.lock", params: params, refresh: true)
+    }
+
+    func toggleMaskEnabled(layerId: UInt64, maskUid: UInt64, enabled: Bool) async {
+        _ = await execute("prop.setGroupEnabled", params: ["layer": layerId, "prop": maskUid, "value": enabled], refresh: true)
+    }
+
+    func renameMask(layerId: UInt64, maskUid: UInt64, name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if await execute("prop.renameGroup", params: ["layer": layerId, "prop": maskUid, "name": trimmed], refresh: true) {
+            statusMessage = "تمت إعادة تسمية الماسك"
+        }
+    }
+
+    func duplicateMask(layerId: UInt64, maskUid: UInt64) async {
+        if await execute("prop.duplicateGroup", params: ["layer": layerId, "prop": maskUid], refresh: true) {
+            statusMessage = "تم تكرار الماسك"
+        }
+    }
+
+    func resetMask(layerId: UInt64, maskUid: UInt64) async {
+        if await execute("layer.mask.reset", params: ["layer": layerId, "mask": maskUid], refresh: true) {
+            statusMessage = "تمت إعادة ضبط الماسك"
+        }
+    }
+
+    func removeMask(layerId: UInt64, maskUid: UInt64) async {
+        if await execute("mask.remove", params: ["layer": layerId, "mask": maskUid], refresh: true) {
+            statusMessage = "تم حذف الماسك"
+        }
+    }
+
+    func toggleMaskRotoBezier(layerId: UInt64, maskUid: UInt64, value: Bool) async {
+        _ = await execute("path.rotoBezier", params: ["layer": layerId, "mask": maskUid, "value": value], refresh: true)
+    }
+
+    // MARK: - Roto Brush & Refine Edge (Color/Edge Segmentation + Frame Propagation)
+
+    func paintRotoStroke(layerId: UInt64, kind: String, points: [[Double]], radius: Double) async {
+        guard !points.isEmpty else { return }
+        let params: [String: Any] = [
+            "layer": layerId,
+            "kind": kind,
+            "points": points,
+            "radius": max(1.0, radius),
+        ]
+        if await execute("roto.stroke", params: params, refresh: true) {
+            let label: String
+            switch kind {
+            case "fg": label = "تحديد المقدمة (Foreground)"
+            case "bg": label = "طرح الخلفية (Background)"
+            case "refine": label = "تنعيم الحواف (Refine Edge)"
+            default: label = "تحديث Roto Brush"
+            }
+            statusMessage = "تم تطبيق ضربة \(label)"
+        }
+    }
+
+    func propagateRoto(layerId: UInt64, direction: String = "both", wait: Bool = true) async {
+        let params: [String: Any] = [
+            "layer": layerId,
+            "direction": direction,
+            "wait": wait,
+        ]
+        if await execute("roto.propagate", params: params, refresh: true) {
+            statusMessage = "تم نشر تحديد الروتو على الفريمات المجاورة ✓"
+        }
+    }
+
+    func setRotoOptions(diameter: Double? = nil, refineDiameter: Double? = nil, view: String? = nil) async {
+        var params: [String: Any] = [:]
+        if let diameter { params["diameter"] = diameter }
+        if let refineDiameter { params["refineDiameter"] = refineDiameter }
+        if let view { params["view"] = view }
+        _ = await execute("roto.options", params: params, refresh: true)
+    }
+
+    func setRotoFrozen(layerId: UInt64, frozen: Bool) async {
+        let cmd = frozen ? "roto.freeze" : "roto.unfreeze"
+        var params: [String: Any] = ["layer": layerId]
+        if frozen { params["wait"] = true }
+        if await execute(cmd, params: params, refresh: true) {
+            statusMessage = frozen ? "تم تجميد قناع الروتو (Frozen)" : "تم فك تجميد قناع الروتو"
+        }
+    }
+
+    func clearRotoStrokes(layerId: UInt64, frame: Int? = nil) async {
+        var params: [String: Any] = ["layer": layerId]
+        if let frame { params["frame"] = frame }
+        if await execute("roto.clearStrokes", params: params, refresh: true) {
+            statusMessage = frame == nil ? "تم مسح جميع ضربات الروتو" : "تم مسح ضربات هذا الفريم"
+        }
+    }
+
     func setTrackMatte(op: String, label: String) async {
         guard let lid = selectedLayerId else { return }
         if await execute("layer.trackMatte", params: ["layers": [lid], "op": op], refresh: true) {

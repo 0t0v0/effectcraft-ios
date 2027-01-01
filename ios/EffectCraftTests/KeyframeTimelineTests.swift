@@ -305,6 +305,83 @@ private func runAllTests() async {
         expect(false, "Expected exported preset URL")
     }
 
+    // 11. Phase 3: LayerTransform2D exact layer <-> comp coordinate round-trip
+    let xform = LayerTransform2D(
+        anchor: Vec2D(200, 150),
+        position: Vec2D(960, 540),
+        scalePercent: Vec2D(150, 80),
+        rotationDegrees: 37.5
+    )
+    let sampleLayerPt = Vec2D(125.5, 212.25)
+    let compPt = xform.layerToComp(sampleLayerPt)
+    let backLayerPt = xform.compToLayer(compPt)
+    expectApprox(backLayerPt.x, sampleLayerPt.x, tol: 1e-6, "LayerTransform2D round-trip X")
+    expectApprox(backLayerPt.y, sampleLayerPt.y, tol: 1e-6, "LayerTransform2D round-trip Y")
+
+    // 12. Phase 3: MaskPathData cubic Bezier evaluation, closestSegment & vertex kind conversion
+    let square = MaskPathData(
+        vertices: [Vec2D(0, 0), Vec2D(100, 0), Vec2D(100, 100), Vec2D(0, 100)],
+        closed: true
+    )
+    expect(square.segmentCount == 4, "Closed 4-vertex mask has 4 segments")
+    let polyline = square.samplePolyline(stepsPerSegment: 10)
+    expect(polyline.count == 41, "Polyline sampling should produce expected point count (got \(polyline.count))")
+    if let hit = square.closestSegment(to: Vec2D(50, 2)) {
+        expect(hit.segment == 0, "Point (50,2) should be closest to top segment 0")
+        expectApprox(hit.t, 0.5, tol: 0.08, "Point (50,2) should project near t=0.5")
+        expect(hit.distance < 3.0, "Distance to top edge should be ~2px")
+    } else {
+        expect(false, "closestSegment must find nearest segment")
+    }
+
+    expect(square.inferredKind(at: 1) == .corner, "Zero tangents infer as Corner")
+    let (symIn, symOut) = square.convertedTangents(at: 1, to: .symmetric)
+    expectApprox(symIn.x, -symOut.x, tol: 1e-5, "Symmetric tangents mirror X")
+    expectApprox(symIn.y, -symOut.y, tol: 1e-5, "Symmetric tangents mirror Y")
+    let symPath = MaskPathData(
+        vertices: square.vertices,
+        inTangents: [Vec2D(0, 0), symIn, Vec2D(0, 0), Vec2D(0, 0)],
+        outTangents: [Vec2D(0, 0), symOut, Vec2D(0, 0), Vec2D(0, 0)],
+        closed: true
+    )
+    expect(symPath.inferredKind(at: 1) == .symmetric, "Mirrored equal tangents infer as Symmetric")
+    let (cornerIn, cornerOut) = symPath.convertedTangents(at: 1, to: .corner)
+    expectApprox(hypot(cornerIn.x, cornerIn.y), 0.0, tol: 1e-6, "Corner conversion zeroes inTangent")
+    expectApprox(hypot(cornerOut.x, cornerOut.y), 0.0, tol: 1e-6, "Corner conversion zeroes outTangent")
+
+    // 13. Phase 3: Freehand stroke simplification (RDP) + Catmull-Rom smooth Bezier fitting
+    var rawCircle: [Vec2D] = []
+    for i in 0..<72 {
+        let a = Double(i) * (2.0 * .pi / 72.0)
+        rawCircle.append(Vec2D(500.0 + cos(a) * 120.0, 500.0 + sin(a) * 120.0))
+    }
+    let freehandMask = MaskPathData.fromFreehandStroke(rawCircle, tolerance: 8.0, closed: true)
+    expect(freehandMask.closed == true, "Freehand mask should be closed")
+    expect(freehandMask.vertices.count >= 6 && freehandMask.vertices.count < rawCircle.count, "RDP should simplify 72 points down to clean Bezier control points (got \(freehandMask.vertices.count))")
+    expect(freehandMask.outTangents.contains(where: { hypot($0.x, $0.y) > 2.0 }), "Catmull-Rom fitting must generate smooth non-zero Bezier handles")
+
+    // 14. Phase 3: Mask Opacity / Feather / Expansion animation inside KeyframeTimelineController
+    let maskFeatherTrack = EffectParameterTrack(
+        effectUid: 8801,
+        effectName: "Mask 1",
+        paramName: "Feather",
+        paramPath: "masks/Mask 1/feather",
+        minValue: 0,
+        maxValue: 250,
+        dragStep: 0.5,
+        unitSuffix: "px",
+        baseValue: 0,
+        keyframes: []
+    )
+    secondController.ensureEffectTrack(maskFeatherTrack)
+    secondController.seek(to: 0.0)
+    secondController.addOrUpdateEffectKeyframe(paramPath: maskFeatherTrack.paramPath, value: 0.0, interpolation: .easeInOut)
+    secondController.seek(to: 1.0)
+    secondController.addOrUpdateEffectKeyframe(paramPath: maskFeatherTrack.paramPath, value: 48.0, interpolation: .easeInOut)
+    let evaluatedFeatherMid = secondController.evaluatedEffectValue(for: maskFeatherTrack.paramPath, at: 0.5)
+    expectApprox(evaluatedFeatherMid, 24.0, tol: 1.5, "Animated Mask Feather evaluates smoothly at midpoint")
+    expect(MaskBlendMode.allCases.count == 7, "All 7 Rust MaskBlendModes must be exposed")
+
     // Cleanup temp directories
     try? FileManager.default.removeItem(at: bridge.tempSidecarDir)
     try? FileManager.default.removeItem(at: presetTmpDir)

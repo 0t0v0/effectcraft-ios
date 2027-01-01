@@ -2,12 +2,19 @@ import SwiftUI
 
 struct ViewportCanvasView: View {
     @EnvironmentObject private var engine: EffectCraftEngine
+    var maskState: MaskEditorState? = nil
 
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
     @State private var lastDragLocation: CGPoint?
     @State private var showSafeGuides: Bool = false
+    @State private var isPanViewportMode: Bool = false
+
+    private var isMaskEditingActive: Bool {
+        (maskState?.isMaskEditMode ?? false) && !isPanViewportMode
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -29,12 +36,26 @@ struct ViewportCanvasView: View {
                                 if showSafeGuides {
                                     SafeGuidesOverlay()
                                 }
+                                if let maskState, maskState.isMaskEditMode {
+                                    MaskCanvasOverlayView(
+                                        maskState: maskState,
+                                        compWidth: Double(engine.activeComp?.width ?? cgImage.width),
+                                        compHeight: Double(engine.activeComp?.height ?? cgImage.height),
+                                        zoomScale: zoomScale
+                                    )
+                                    .allowsHitTesting(!isPanViewportMode)
+                                }
                             }
                     }
                     .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
                     .scaleEffect(zoomScale)
                     .offset(panOffset)
-                    .gesture(layerMoveGesture(in: geo.size, frameWidth: CGFloat(cgImage.width), frameHeight: CGFloat(cgImage.height)))
+                    .gesture(
+                        isPanViewportMode
+                            ? panViewportGesture()
+                            : layerMoveGesture(in: geo.size, frameWidth: CGFloat(cgImage.width), frameHeight: CGFloat(cgImage.height)),
+                        including: isMaskEditingActive ? .subviews : .all
+                    )
                     .simultaneousGesture(
                         MagnificationGesture()
                             .onChanged { value in
@@ -45,11 +66,8 @@ struct ViewportCanvasView: View {
                             }
                     )
                     .onTapGesture(count: 2) {
-                        withAnimation(.spring(duration: 0.25)) {
-                            zoomScale = 1.0
-                            lastZoomScale = 1.0
-                            panOffset = .zero
-                        }
+                        guard !isMaskEditingActive else { return }
+                        resetZoomAndPan()
                     }
                 } else {
                     VStack(spacing: 8) {
@@ -61,10 +79,12 @@ struct ViewportCanvasView: View {
                     }
                 }
 
-                // مؤشر خطوط الأمان ونسبة التكبير فقط (معلومات الدقة والـ Metal في الشريط السفلي للوحة)
+                // Overlay HUD: Active Mask/Roto indicator + Zoom precision controls + Safe Guides
                 VStack {
-                    HStack {
-                        if zoomScale != 1.0 {
+                    HStack(spacing: 5) {
+                        if let maskState, maskState.isMaskEditMode {
+                            maskViewportHud(maskState: maskState)
+                        } else if zoomScale != 1.0 {
                             Text("\(Int(zoomScale * 100))%")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.88))
@@ -72,7 +92,9 @@ struct ViewportCanvasView: View {
                                 .padding(.vertical, 3)
                                 .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
                         }
+
                         Spacer()
+
                         Button {
                             showSafeGuides.toggle()
                         } label: {
@@ -92,33 +114,130 @@ struct ViewportCanvasView: View {
         }
     }
 
-    private func layerMoveGesture(in viewport: CGSize, frameWidth: CGFloat, frameHeight: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 4)
-            .onChanged { value in
-                guard let comp = engine.activeComp, engine.selectedLayerId != nil else {
-                    panOffset = value.translation
-                    return
+    @ViewBuilder
+    private func maskViewportHud(maskState: MaskEditorState) -> some View {
+        HStack(spacing: 4) {
+            // Active tool pill
+            HStack(spacing: 4) {
+                Image(systemName: isPanViewportMode ? "hand.raised.fill" : maskState.activeTool.systemIcon)
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(isPanViewportMode ? "تحريك الشاشة" : maskState.activeTool.arabicName)
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                (isPanViewportMode ? Color.purple : (maskState.activeTool.isRotoTool ? Color.green : AETheme.keyYellow))
+                    .opacity(0.82),
+                in: Capsule()
+            )
+
+            // Precision zoom controls for mask vertices
+            HStack(spacing: 2) {
+                Button {
+                    zoomScale = max(0.5, zoomScale - 0.5)
+                    lastZoomScale = zoomScale
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
                 }
-                let prev = lastDragLocation ?? value.startLocation
-                let dxScreen = value.location.x - prev.x
-                let dyScreen = value.location.y - prev.y
-                lastDragLocation = value.location
-
-                let fitScale = min(viewport.width / max(1, frameWidth), viewport.height / max(1, frameHeight)) * zoomScale
-                let compPerScreenX = (CGFloat(comp.width) / max(1, frameWidth)) / max(0.01, fitScale)
-                let compPerScreenY = (CGFloat(comp.height) / max(1, frameHeight)) / max(0.01, fitScale)
-
-                let dxComp = Double(dxScreen * compPerScreenX)
-                let dyComp = Double(dyScreen * compPerScreenY)
-
-                Task {
-                    await engine.moveLayerPosition(deltaX: dxComp, deltaY: dyComp, merge: true)
+                Button {
+                    resetZoomAndPan()
+                } label: {
+                    Text("\(Int(zoomScale * 100))%")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                }
+                Button {
+                    zoomScale = min(6.0, zoomScale + 0.5)
+                    lastZoomScale = zoomScale
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                }
+                Button {
+                    isPanViewportMode.toggle()
+                } label: {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(isPanViewportMode ? AETheme.keyYellow : .white.opacity(0.75))
+                        .frame(width: 22, height: 20)
                 }
             }
-            .onEnded { _ in
-                lastDragLocation = nil
-                Task { await engine.refreshSnapshot() }
+            .background(Color.black.opacity(0.65), in: Capsule())
+
+            Button {
+                isPanViewportMode = false
+                maskState.isMaskEditMode = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color.red.opacity(0.75), in: Circle())
             }
+        }
+    }
+
+    private func resetZoomAndPan() {
+        withAnimation(.spring(duration: 0.25)) {
+            zoomScale = 1.0
+            lastZoomScale = 1.0
+            panOffset = .zero
+            lastPanOffset = .zero
+        }
+    }
+
+    private func panViewportGesture() -> AnyGesture<DragGesture.Value> {
+        AnyGesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    panOffset = CGSize(
+                        width: lastPanOffset.width + value.translation.width,
+                        height: lastPanOffset.height + value.translation.height
+                    )
+                }
+                .onEnded { _ in
+                    lastPanOffset = panOffset
+                }
+        )
+    }
+
+    private func layerMoveGesture(in viewport: CGSize, frameWidth: CGFloat, frameHeight: CGFloat) -> AnyGesture<DragGesture.Value> {
+        AnyGesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { value in
+                    guard let comp = engine.activeComp, engine.selectedLayerId != nil else {
+                        panOffset = value.translation
+                        return
+                    }
+                    let prev = lastDragLocation ?? value.startLocation
+                    let dxScreen = value.location.x - prev.x
+                    let dyScreen = value.location.y - prev.y
+                    lastDragLocation = value.location
+
+                    let fitScale = min(viewport.width / max(1, frameWidth), viewport.height / max(1, frameHeight)) * zoomScale
+                    let compPerScreenX = (CGFloat(comp.width) / max(1, frameWidth)) / max(0.01, fitScale)
+                    let compPerScreenY = (CGFloat(comp.height) / max(1, frameHeight)) / max(0.01, fitScale)
+
+                    let dxComp = Double(dxScreen * compPerScreenX)
+                    let dyComp = Double(dyScreen * compPerScreenY)
+
+                    Task {
+                        await engine.moveLayerPosition(deltaX: dxComp, deltaY: dyComp, merge: true)
+                    }
+                }
+                .onEnded { _ in
+                    lastDragLocation = nil
+                    Task { await engine.refreshSnapshot() }
+                }
+        )
     }
 }
 

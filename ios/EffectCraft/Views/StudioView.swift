@@ -10,6 +10,7 @@ private enum AEWorkspaceLayout: String, CaseIterable, Identifiable {
 
 private enum AELeftPanelTab: String, CaseIterable, Identifiable {
     case effectControls = "التأثيرات FX"
+    case masks = "الماسك/روتو"
     case layerProps = "الطبقة"
     case project = "المشروع"
 
@@ -39,6 +40,7 @@ struct StudioView: View {
     @State private var showKeyframeWorkspace = false
     @StateObject private var keyframeController = KeyframeTimelineController()
     @StateObject private var presetStore = EffectPresetStore()
+    @StateObject private var maskState = MaskEditorState()
 
     var body: some View {
         GeometryReader { geo in
@@ -284,6 +286,30 @@ struct StudioView: View {
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(AETheme.keyYellow.opacity(0.6), lineWidth: 0.8))
                     }
 
+                    // Dedicated Mask & Roto Brush Workspace Launcher
+                    Button {
+                        showLeftPanel = true
+                        leftTab = .masks
+                        if workspace == .viewerFocus { workspace = .standard }
+                        maskState.isMaskEditMode.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "pencil.tip")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(maskState.isMaskEditMode ? .black : .cyan)
+                            Text("الماسك/روتو")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(maskState.isMaskEditMode ? .black : .white)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            (maskState.isMaskEditMode ? Color.cyan : Color.cyan.opacity(0.18)),
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.cyan.opacity(0.65), lineWidth: 0.8))
+                    }
+
                     Divider().frame(height: 16).overlay(AETheme.hairline)
 
                     // AE Compact Tools Strip (Cut, Trim, Delete, Add, Null, FX, Undo/Redo)
@@ -441,6 +467,18 @@ struct StudioView: View {
                         showKeyframeWorkspace = true
                     }
                 )
+            case .masks:
+                MaskWorkspacePanelView(
+                    maskState: maskState,
+                    onOpenInKeyframeEditor: { track in
+                        let bridge = EffectCraftKeyframeAdapter(engine: engine)
+                        keyframeController.attach(bridge: bridge)
+                        if let track {
+                            keyframeController.ensureEffectTrack(track)
+                        }
+                        showKeyframeWorkspace = true
+                    }
+                )
             case .layerProps:
                 LayerInspectorView(
                     onOpenEffects: {
@@ -571,8 +609,8 @@ struct StudioView: View {
 
             Divider().overlay(AETheme.border)
 
-            // Live Metal Viewport
-            ViewportCanvasView()
+            // Live Metal Viewport (with interactive Mask & Roto Brush overlay when active)
+            ViewportCanvasView(maskState: maskState)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider().overlay(AETheme.border)
@@ -698,6 +736,12 @@ struct StudioView: View {
     private var quickToolsPanel: some View {
         ScrollView {
             VStack(spacing: 8) {
+                quickActionTile("الماسك والروتو (Masks & Roto)", subtitle: "أداة القلم Bezier وفرشاة الروتو على الشاشة", icon: "pencil.tip", color: .cyan) {
+                    showLeftPanel = true
+                    leftTab = .masks
+                    if workspace == .viewerFocus { workspace = .standard }
+                    maskState.isMaskEditMode = true
+                }
                 quickActionTile("إضافة نول (Null)", subtitle: "ربط وتحريك الطبقات معاً", icon: "viewfinder", color: .purple) {
                     Task {
                         await engine.addNullLayer()

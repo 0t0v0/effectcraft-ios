@@ -153,59 +153,146 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
     func readEffectParameterTracks(layerId: UInt64) -> [EffectParameterTrack] {
         guard let tree = engine.snapshot?.selectedLayerTree,
               tree.id == layerId,
-              let layer = engine.activeComp?.layers.first(where: { $0.id == layerId }),
-              let fxGroup = tree.properties.findGroup(named: "effects"),
-              let applied = fxGroup.children
+              let layer = engine.activeComp?.layers.first(where: { $0.id == layerId })
         else { return [] }
 
         let stretchFactor = layer.stretch / 100.0
         var tracks: [EffectParameterTrack] = []
         var colorIdx = 0
 
-        for fx in applied {
-            let spec = fx.effect.flatMap { engine.effectsById[$0] }
-            let paramsById = Dictionary(uniqueKeysWithValues: (spec?.params ?? []).map { ($0.id, $0) })
+        func mapInterp(_ k: KeyframeInfo) -> KeyframeInterpolation {
+            if k.outInterp.lowercased().contains("hold") {
+                return .hold
+            } else if k.inInterp.lowercased().contains("bezier") || k.outInterp.lowercased().contains("bezier") {
+                return .easeInOut
+            }
+            return .linear
+        }
 
-            for leaf in fx.flattenedLeaves() {
-                guard let currentNum = leaf.value?.doubleValue else { continue }
-                let paramSpec = leaf.matchId.flatMap { paramsById[$0] }
-                let lo = paramSpec?.sliderMin ?? paramSpec?.min ?? min(0.0, currentNum - 100.0)
-                let hi = paramSpec?.sliderMax ?? paramSpec?.max ?? max(100.0, abs(currentNum) * 2.0 + 10.0)
-                let safeHi = hi > lo ? hi : lo + 100.0
-                let step = max(0.05, (safeHi - lo) / 200.0)
+        if let fxGroup = tree.properties.findGroup(named: "effects"),
+           let applied = fxGroup.children
+        {
+            for fx in applied {
+                let spec = fx.effect.flatMap { engine.effectsById[$0] }
+                let paramsById = Dictionary(uniqueKeysWithValues: (spec?.params ?? []).map { ($0.id, $0) })
 
-                let keys: [TimelineKeyframe] = (leaf.keys ?? []).compactMap { k in
-                    guard let kv = k.value.doubleValue else { return nil }
-                    let t = max(0.0, layer.start + k.time * stretchFactor)
-                    let interp: KeyframeInterpolation
-                    if k.outInterp.lowercased().contains("hold") {
-                        interp = .hold
-                    } else if k.inInterp.lowercased().contains("bezier") || k.outInterp.lowercased().contains("bezier") {
-                        interp = .easeInOut
-                    } else {
-                        interp = .linear
+                for leaf in fx.flattenedLeaves() {
+                    guard let currentNum = leaf.value?.doubleValue else { continue }
+                    let paramSpec = leaf.matchId.flatMap { paramsById[$0] }
+                    let lo = paramSpec?.sliderMin ?? paramSpec?.min ?? min(0.0, currentNum - 100.0)
+                    let hi = paramSpec?.sliderMax ?? paramSpec?.max ?? max(100.0, abs(currentNum) * 2.0 + 10.0)
+                    let safeHi = hi > lo ? hi : lo + 100.0
+                    let step = max(0.05, (safeHi - lo) / 200.0)
+
+                    let keys: [TimelineKeyframe] = (leaf.keys ?? []).compactMap { k in
+                        guard let kv = k.value.doubleValue else { return nil }
+                        let t = max(0.0, layer.start + k.time * stretchFactor)
+                        return TimelineKeyframe(time: t, value: kv, interpolation: mapInterp(k))
                     }
-                    return TimelineKeyframe(time: t, value: kv, interpolation: interp)
-                }
 
-                tracks.append(EffectParameterTrack(
-                    effectUid: fx.uid,
-                    effectName: fx.name,
-                    paramName: leaf.name,
-                    paramPath: leaf.path,
-                    minValue: lo,
-                    maxValue: safeHi,
-                    dragStep: step,
-                    unitSuffix: "",
-                    baseValue: currentNum,
-                    keyframes: keys,
-                    isVisibleInGraph: !keys.isEmpty || colorIdx < 3,
-                    isMuted: false,
-                    colorIndex: colorIdx
-                ))
-                colorIdx += 1
+                    tracks.append(EffectParameterTrack(
+                        effectUid: fx.uid,
+                        effectName: fx.name,
+                        paramName: leaf.name,
+                        paramPath: leaf.path,
+                        minValue: lo,
+                        maxValue: safeHi,
+                        dragStep: step,
+                        unitSuffix: "",
+                        baseValue: currentNum,
+                        keyframes: keys,
+                        isVisibleInGraph: !keys.isEmpty || colorIdx < 3,
+                        isMuted: false,
+                        colorIndex: colorIdx
+                    ))
+                    colorIdx += 1
+                }
             }
         }
+
+        // Phase 3: Expose animatable Mask Opacity, Feather, and Expansion tracks in the unified Keyframe Timeline & Graph Editor
+        if let masksGroup = tree.properties.findGroup(named: "masks"),
+           let masks = masksGroup.children
+        {
+            for maskNode in masks {
+                for child in maskNode.children ?? [] {
+                    let lowerMatch = (child.matchId ?? "").lowercased()
+                    let lowerPath = child.path.lowercased()
+
+                    if lowerMatch == "opacity" || lowerPath.hasSuffix("/opacity") {
+                        let cur = child.value?.doubleValue ?? 100.0
+                        let keys: [TimelineKeyframe] = (child.keys ?? []).compactMap { k in
+                            guard let kv = k.value.doubleValue else { return nil }
+                            let t = max(0.0, layer.start + k.time * stretchFactor)
+                            return TimelineKeyframe(time: t, value: kv, interpolation: mapInterp(k))
+                        }
+                        tracks.append(EffectParameterTrack(
+                            effectUid: maskNode.uid,
+                            effectName: maskNode.name,
+                            paramName: "Opacity",
+                            paramPath: child.path,
+                            minValue: 0.0,
+                            maxValue: 100.0,
+                            dragStep: 0.5,
+                            unitSuffix: "%",
+                            baseValue: cur,
+                            keyframes: keys,
+                            isVisibleInGraph: !keys.isEmpty || colorIdx < 4,
+                            isMuted: false,
+                            colorIndex: colorIdx
+                        ))
+                        colorIdx += 1
+                    } else if lowerMatch == "feather" || lowerPath.hasSuffix("/feather") {
+                        let cur = child.value?.doubleArray?.first ?? child.value?.doubleValue ?? 0.0
+                        let keys: [TimelineKeyframe] = (child.keys ?? []).compactMap { k in
+                            guard let kv = k.value.doubleArray?.first ?? k.value.doubleValue else { return nil }
+                            let t = max(0.0, layer.start + k.time * stretchFactor)
+                            return TimelineKeyframe(time: t, value: kv, interpolation: mapInterp(k))
+                        }
+                        tracks.append(EffectParameterTrack(
+                            effectUid: maskNode.uid,
+                            effectName: maskNode.name,
+                            paramName: "Feather",
+                            paramPath: child.path,
+                            minValue: 0.0,
+                            maxValue: 250.0,
+                            dragStep: 0.5,
+                            unitSuffix: "px",
+                            baseValue: cur,
+                            keyframes: keys,
+                            isVisibleInGraph: !keys.isEmpty || colorIdx < 4,
+                            isMuted: false,
+                            colorIndex: colorIdx
+                        ))
+                        colorIdx += 1
+                    } else if lowerMatch == "expansion" || lowerPath.hasSuffix("/expansion") {
+                        let cur = child.value?.doubleValue ?? 0.0
+                        let keys: [TimelineKeyframe] = (child.keys ?? []).compactMap { k in
+                            guard let kv = k.value.doubleValue else { return nil }
+                            let t = max(0.0, layer.start + k.time * stretchFactor)
+                            return TimelineKeyframe(time: t, value: kv, interpolation: mapInterp(k))
+                        }
+                        tracks.append(EffectParameterTrack(
+                            effectUid: maskNode.uid,
+                            effectName: maskNode.name,
+                            paramName: "Expansion",
+                            paramPath: child.path,
+                            minValue: -200.0,
+                            maxValue: 200.0,
+                            dragStep: 0.5,
+                            unitSuffix: "px",
+                            baseValue: cur,
+                            keyframes: keys,
+                            isVisibleInGraph: !keys.isEmpty || colorIdx < 4,
+                            isMuted: false,
+                            colorIndex: colorIdx
+                        ))
+                        colorIdx += 1
+                    }
+                }
+            }
+        }
+
         return tracks
     }
 
@@ -272,12 +359,13 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
         for (layerId, paramMap) in effectValuesByLayer {
             let merge = "kf-editor-fx-\(layerId)"
             for (path, val) in paramMap {
+                let encodedValue: Any = path.lowercased().hasSuffix("/feather") ? [val, val] : val
                 _ = await engine.execute(
                     "prop.set",
                     params: [
                         "layer": layerId,
                         "path": path,
-                        "value": val,
+                        "value": encodedValue,
                         "merge": merge,
                     ],
                     refresh: false
@@ -376,6 +464,7 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
 
             for fxTrack in animatedEffectTracks {
                 let val = KeyframeCurveEvaluator.evaluate(effectTrack: fxTrack, at: t)
+                let encodedValue: Any = fxTrack.paramPath.lowercased().hasSuffix("/feather") ? [val, val] : val
                 _ = await engine.execute(
                     "prop.addKey",
                     params: [
@@ -383,7 +472,7 @@ final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
                         "path": fxTrack.paramPath,
                         "time": t,
                         "timeBase": "comp",
-                        "value": val,
+                        "value": encodedValue,
                     ],
                     refresh: false
                 )

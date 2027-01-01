@@ -96,6 +96,17 @@ enum JSONValue: Codable, Equatable, Hashable {
 
 // MARK: - Studio Snapshot
 
+struct MaskExtraMeta: Decodable, Equatable {
+    let locked: Bool
+    let color: [Int]
+    let rotoBezier: Bool
+}
+
+struct MaskMetaPayload: Decodable, Equatable {
+    let mode: String
+    let inverted: Bool
+}
+
 struct StudioSnapshot: Decodable {
     let revision: UInt64
     let canUndo: Bool
@@ -103,6 +114,9 @@ struct StudioSnapshot: Decodable {
     let summary: ProjectSummary
     let comp: CompInfo?
     let selectedLayerTree: LayerTree?
+    let maskMeta: [String: MaskExtraMeta]?
+    let selectedLayerSize: [Double]?
+    let rotoStatus: JSONValue?
     let capabilities: CapabilitiesInfo?
     let renderProgress: RenderProgressInfo?
 }
@@ -291,6 +305,7 @@ struct PropNode: Decodable, Identifiable {
     let options: [PopupOption]?
     let enabled: Bool?
     let effect: String?
+    let mask: MaskMetaPayload?
     let children: [PropNode]?
 
     var id: UInt64 { uid }
@@ -298,7 +313,7 @@ struct PropNode: Decodable, Identifiable {
     var isAnimated: Bool { !(keys ?? []).isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case path, uid, name, type, value, keys, expression, options, enabled, effect, children
+        case path, uid, name, type, value, keys, expression, options, enabled, effect, mask, children
         case matchId = "match"
     }
 
