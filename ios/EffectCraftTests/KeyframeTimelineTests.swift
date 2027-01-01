@@ -1,0 +1,236 @@
+import Foundation
+
+// MARK: - Minimal Assertion Harness (Runs directly with `swiftc` on macOS CI)
+
+private var passedTests = 0
+private var failedTests = 0
+
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: String = #file, line: Int = #line) {
+    if condition() {
+        passedTests += 1
+    } else {
+        failedTests += 1
+        fputs("FAIL [\(file):\(line)]: \(message)\n", stderr)
+    }
+}
+
+private func expectApprox(_ a: Double, _ b: Double, tol: Double = 1e-3, _ message: String, file: String = #file, line: Int = #line) {
+    expect(abs(a - b) <= tol, "\(message) (got \(a), expected \(b) ± \(tol))", file: file, line: line)
+}
+
+// MARK: - Mock Non-Breaking Engine Bridge
+
+@MainActor
+private final class MockKeyframeBridge: KeyframeEngineBridge {
+    var comp = AdapterCompDescriptor(
+        id: 1,
+        name: "TestComp",
+        width: 1920,
+        height: 1080,
+        fps: 30.0,
+        duration: 10.0,
+        currentTime: 0.0,
+        projectKey: "UnitTestProject"
+    )
+    var mockLayers: [AdapterLayerDescriptor] = [
+        AdapterLayerDescriptor(id: 10, index: 1, name: "Hero Text", type: "text", inPoint: 0, outPoint: 10, start: 0, stretch: 100),
+        AdapterLayerDescriptor(id: 20, index: 2, name: "Null Controller", type: "null", inPoint: 0, outPoint: 10, start: 0, stretch: 100),
+    ]
+    var livePreviewCalls: [(Double, [UInt64: EvaluatedLayerTransform])] = []
+    var bakedLayers: [UInt64] = []
+    let tempSidecarDir: URL
+
+    init() {
+        tempSidecarDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ec_kf_tests_\(UUID().uuidString)", isDirectory: true)
+    }
+
+    func readActiveComposition() -> AdapterCompDescriptor? { comp }
+    func readLayers() -> [AdapterLayerDescriptor] { mockLayers }
+    func readSelectedLayerId() -> UInt64? { 10 }
+
+    func readInitialPropertyValues(layerId: UInt64) -> [AnimatableProperty: Double] {
+        [
+            .positionX: 960,
+            .positionY: 540,
+            .scaleX: 100,
+            .scaleY: 100,
+            .rotation: 0,
+            .opacity: 100,
+        ]
+    }
+
+    func readExistingEngineKeyframes(layerId: UInt64) -> [AnimatableProperty: [TimelineKeyframe]] {
+        [:]
+    }
+
+    func applyLivePreview(time: Double, transformsByLayer: [UInt64: EvaluatedLayerTransform]) async {
+        livePreviewCalls.append((time, transformsByLayer))
+    }
+
+    func bakeAnimationToEngine(layerId: UInt64, document: LayerAnimationDocument, fps: Double) async -> Bool {
+        bakedLayers.append(layerId)
+        return true
+    }
+
+    func sidecarDirectoryURL() -> URL? { tempSidecarDir }
+}
+
+// MARK: - Test Cases
+
+@MainActor
+private func runAllTests() async {
+    // 1. Frame-accurate timing helpers
+    expect(KeyframeCurveEvaluator.frameIndex(for: 1.0, fps: 30.0) == 30, "1.0s at 30fps should be frame 30")
+    expectApprox(KeyframeCurveEvaluator.time(forFrame: 15, fps: 30.0), 0.5, "Frame 15 at 30fps should be 0.5s")
+    expect(KeyframeCurveEvaluator.formattedTimecode(time: 62.5, fps: 30.0) == "01:02:15", "Timecode formatting for 62.5s @ 30fps")
+
+    // 2. Linear, Hold, Ease In, Ease Out, Ease In/Out, and Custom Bezier evaluation
+    let kStartLinear = TimelineKeyframe(time: 0.0, value: 0.0, interpolation: .linear)
+    let kEndLinear = TimelineKeyframe(time: 2.0, value: 100.0, interpolation: .linear)
+    let linearTrack = PropertyKeyframeTrack(property: .opacity, baseValue: 0, keyframes: [kStartLinear, kEndLinear])
+    expectApprox(KeyframeCurveEvaluator.evaluate(track: linearTrack, at: 0.0), 0.0, "Linear start")
+    expectApprox(KeyframeCurveEvaluator.evaluate(track: linearTrack, at: 1.0), 50.0, "Linear midpoint")
+    expectApprox(KeyframeCurveEvaluator.evaluate(track: linearTrack, at: 2.0), 100.0, "Linear end")
+
+    let kHold = TimelineKeyframe(time: 0.0, value: 25.0, interpolation: .hold)
+    let holdTrack = PropertyKeyframeTrack(property: .opacity, baseValue: 0, keyframes: [kHold, kEndLinear])
+    expectApprox(KeyframeCurveEvaluator.evaluate(track: holdTrack, at: 1.99), 25.0, "Hold preserves start value until next key")
+    expectApprox(KeyframeCurveEvaluator.evaluate(track: holdTrack, at: 2.0), 100.0, "Hold jumps at next key")
+
+    let kEaseIn = TimelineKeyframe(time: 0.0, value: 0.0, interpolation: .easeIn)
+    let kEaseInEnd = TimelineKeyframe(time: 1.0, value: 100.0, interpolation: .linear)
+    let easeInTrack = PropertyKeyframeTrack(property: .opacity, baseValue: 0, keyframes: [kEaseIn, kEaseInEnd])
+    let easeInQuarter = KeyframeCurveEvaluator.evaluate(track: easeInTrack, at: 0.25)
+    expect(easeInQuarter < 25.0, "Ease In should start slower than linear at t=0.25 (got \(easeInQuarter))")
+
+    let kEaseOutStart = TimelineKeyframe(time: 0.0, value: 0.0, interpolation: .easeOut)
+    let kEaseOutEnd = TimelineKeyframe(time: 1.0, value: 100.0, interpolation: .easeOut)
+    let easeOutTrack = PropertyKeyframeTrack(property: .opacity, baseValue: 0, keyframes: [kEaseOutStart, kEaseOutEnd])
+    let easeOutQuarter = KeyframeCurveEvaluator.evaluate(track: easeOutTrack, at: 0.25)
+    expect(easeOutQuarter > 25.0, "Ease Out should rise faster than linear at t=0.25 (got \(easeOutQuarter))")
+
+    let kCustom0 = TimelineKeyframe(
+        time: 0.0,
+        value: 0.0,
+        interpolation: .customBezier,
+        inTangent: BezierTangent(dx: 0.3, dy: 0.0),
+        outTangent: BezierTangent(dx: 0.2, dy: 1.4) // Overshoot custom Bezier!
+    )
+    let kCustom1 = TimelineKeyframe(
+        time: 1.0,
+        value: 100.0,
+        interpolation: .customBezier,
+        inTangent: BezierTangent(dx: 0.2, dy: 0.0),
+        outTangent: BezierTangent(dx: 0.3, dy: 0.0)
+    )
+    let customTrack = PropertyKeyframeTrack(property: .rotation, baseValue: 0, keyframes: [kCustom0, kCustom1])
+    let customMid = KeyframeCurveEvaluator.evaluate(track: customTrack, at: 0.5)
+    expect(customMid > 75.0, "Custom Bezier overshoot tangent should pull midpoint high (got \(customMid))")
+
+    // 3. Independent Controller Lifecycle, Multi-Property X/Y Separation & Frame Scrubbing
+    let bridge = MockKeyframeBridge()
+    let controller = KeyframeTimelineController()
+    controller.attach(bridge: bridge)
+
+    expect(controller.selectedLayerId == 10, "Should attach to selected layer 10")
+    expect(controller.layers.count == 2, "Should expose both mock layers")
+
+    // Animate Position X and Position Y independently on different frames!
+    controller.scrub(toFrame: 0)
+    let px0 = controller.addKeyframe(property: .positionX, atTime: 0.0, value: 100.0, interpolation: .linear)
+    let px1 = controller.addKeyframe(property: .positionX, atTime: 1.0, value: 500.0, interpolation: .linear)
+    let py0 = controller.addKeyframe(property: .positionY, atTime: 0.0, value: 200.0, interpolation: .linear)
+    let py1 = controller.addKeyframe(property: .positionY, atTime: 2.0, value: 600.0, interpolation: .linear)
+    _ = controller.addKeyframe(property: .scaleX, atTime: 0.0, value: 100.0, interpolation: .easeInOut)
+    _ = controller.addKeyframe(property: .scaleX, atTime: 1.0, value: 150.0, interpolation: .easeInOut)
+    _ = controller.addKeyframe(property: .rotation, atTime: 0.0, value: 0.0, interpolation: .linear)
+    _ = controller.addKeyframe(property: .rotation, atTime: 1.0, value: 90.0, interpolation: .linear)
+    expect(px0 != nil && px1 != nil && py0 != nil && py1 != nil, "Should create independent X and Y keyframes")
+
+    controller.scrub(toFrame: 15) // 0.5s
+    if let eval = controller.activeEvaluatedTransform {
+        expectApprox(eval.positionX, 300.0, "Position X at 0.5s should be 300")
+        expectApprox(eval.positionY, 300.0, "Position Y at 0.5s (halfway of 2s span -> quarter) should be 300")
+        expectApprox(eval.rotation, 45.0, "Rotation at 0.5s should be 45°")
+        expectApprox(eval.scaleY, 100.0, "Scale Y remains independent at 100%")
+    } else {
+        expect(false, "Expected activeEvaluatedTransform")
+    }
+
+    // Step frame navigation
+    controller.stepFrames(1)
+    expect(controller.currentFrame == 16, "stepFrames(+1) advances exactly 1 frame")
+    controller.stepFrames(-2)
+    expect(controller.currentFrame == 14, "stepFrames(-2) moves back exactly 2 frames")
+
+    // 4. Select, Copy, Paste, Duplicate, Move, Bezier Handle Edit & Delete
+    if let idX0 = px0?.id, let idX1 = px1?.id {
+        controller.selectKeyframe(idX0, additive: false)
+        controller.selectKeyframe(idX1, additive: true)
+        expect(controller.selectedKeyframeIds.count == 2, "Additive multi-select should hold 2 keyframes")
+
+        controller.copySelectedKeyframes()
+        expect(controller.hasClipboard, "Clipboard should be populated after copy")
+
+        controller.scrub(toFrame: 60) // 2.0s
+        let pasted = controller.pasteKeyframesAtPlayhead()
+        expect(pasted.count == 2, "Paste should create 2 keyframes at playhead")
+        let xTrackAfterPaste = controller.activeDocument?.track(for: .positionX)
+        expect(xTrackAfterPaste?.keyframes.count == 4, "Position X track should now have 4 keyframes")
+
+        let dupIds = controller.duplicateSelectedKeyframes(offsetFrames: 10)
+        expect(dupIds.count == 2, "Duplicate should create 2 more keyframes")
+        expect(controller.activeDocument?.track(for: .positionX).keyframes.count == 6, "Position X should now have 6 keyframes")
+
+        // Edit Bezier handles on a keyframe
+        if let targetId = dupIds.first {
+            controller.updateBezierHandles(
+                keyframeId: targetId,
+                property: .positionX,
+                outTangent: BezierTangent(dx: 0.72, dy: 0.15)
+            )
+            let updatedKf = controller.activeDocument?.track(for: .positionX).keyframes.first(where: { $0.id == targetId })
+            expect(updatedKf?.interpolation == .customBezier, "Updating handles switches interpolation to customBezier")
+            expectApprox(updatedKf?.outTangent.dx ?? 0, 0.72, "Out tangent dx should update to 0.72")
+        }
+
+        // Delete selected keyframes
+        controller.deleteSelectedKeyframes()
+        expect(controller.activeDocument?.track(for: .positionX).keyframes.count == 4, "Delete should remove selected 2 keyframes")
+
+        // 5. Independent Undo / Redo Stack
+        expect(controller.canUndo, "Undo stack should be non-empty")
+        controller.undo()
+        expect(controller.activeDocument?.track(for: .positionX).keyframes.count == 6, "Undo should restore deleted keyframes")
+        expect(controller.canRedo, "Redo stack should be available after undo")
+        controller.redo()
+        expect(controller.activeDocument?.track(for: .positionX).keyframes.count == 4, "Redo should re-apply deletion")
+    }
+
+    // 6. Sidecar persistence round-trip (strictly outside .ecproj)
+    controller.persistSidecar()
+    let secondController = KeyframeTimelineController()
+    secondController.attach(bridge: bridge)
+    expect(secondController.activeDocument?.track(for: .positionX).keyframes.count == 4, "Sidecar reload should restore saved Position X keyframes")
+    expect(secondController.activeDocument?.track(for: .rotation).keyframes.count == 2, "Sidecar reload should restore saved Rotation keyframes")
+
+    // 7. Explicit Bake to Engine
+    await secondController.bakeActiveLayerToEngine()
+    expect(bridge.bakedLayers == [10], "Explicit bake should invoke adapter for layer 10")
+
+    // Cleanup temp sidecar directory
+    try? FileManager.default.removeItem(at: bridge.tempSidecarDir)
+
+    print("KeyframeTimelineTests summary: \(passedTests) passed, \(failedTests) failed")
+    if failedTests > 0 {
+        exit(1)
+    }
+}
+
+@main
+struct KeyframeTimelineTestRunner {
+    static func main() async {
+        await runAllTests()
+    }
+}

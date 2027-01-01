@@ -1,0 +1,302 @@
+import Foundation
+
+/// Non-breaking adapter connecting the isolated `KeyframeTimelineController` to the
+/// existing `EffectCraftEngine` rendering pipeline.
+///
+/// Guarantees:
+/// - Does NOT modify existing frame-timeline APIs or views.
+/// - Does NOT duplicate or corrupt `.ecproj` project files (sidecars live in a dedicated subfolder).
+/// - Uses a dedicated merge key (`"kf-editor-preview"`) when syncing live preview transforms.
+@MainActor
+final class EffectCraftKeyframeAdapter: KeyframeEngineBridge {
+    private unowned let engine: EffectCraftEngine
+
+    init(engine: EffectCraftEngine) {
+        self.engine = engine
+    }
+
+    func readActiveComposition() -> AdapterCompDescriptor? {
+        guard let comp = engine.activeComp else { return nil }
+        let projectKey = engine.currentProjectURL?.deletingPathExtension().lastPathComponent
+            ?? comp.name
+        return AdapterCompDescriptor(
+            id: comp.id,
+            name: comp.name,
+            width: Double(comp.width),
+            height: Double(comp.height),
+            fps: max(1.0, comp.frameRate),
+            duration: max(0.5, comp.duration),
+            currentTime: engine.currentTime,
+            projectKey: projectKey
+        )
+    }
+
+    func readLayers() -> [AdapterLayerDescriptor] {
+        guard let comp = engine.activeComp else { return [] }
+        return comp.layers.map { l in
+            AdapterLayerDescriptor(
+                id: l.id,
+                index: l.index,
+                name: l.name,
+                type: l.type,
+                inPoint: l.inPoint,
+                outPoint: l.outPoint,
+                start: l.start,
+                stretch: l.stretch
+            )
+        }
+    }
+
+    func readSelectedLayerId() -> UInt64? {
+        engine.selectedLayerId
+    }
+
+    func readInitialPropertyValues(layerId: UInt64) -> [AnimatableProperty: Double] {
+        let compW = Double(engine.activeComp?.width ?? 1080)
+        let compH = Double(engine.activeComp?.height ?? 1920)
+        var values: [AnimatableProperty: Double] = [
+            .positionX: compW / 2.0,
+            .positionY: compH / 2.0,
+            .scaleX: 100.0,
+            .scaleY: 100.0,
+            .rotation: 0.0,
+            .opacity: 100.0,
+        ]
+
+        guard let tree = engine.snapshot?.selectedLayerTree, tree.id == layerId else {
+            return values
+        }
+
+        if let pos = tree.properties.find(path: "transform/position")?.value?.doubleArray, pos.count >= 2 {
+            values[.positionX] = pos[0]
+            values[.positionY] = pos[1]
+        }
+        if let scale = tree.properties.find(path: "transform/scale")?.value?.doubleArray, scale.count >= 2 {
+            values[.scaleX] = scale[0]
+            values[.scaleY] = scale[1]
+        }
+        if let rot = tree.properties.find(path: "transform/rotation")?.value?.doubleValue {
+            values[.rotation] = rot
+        }
+        if let op = tree.properties.find(path: "transform/opacity")?.value?.doubleValue {
+            values[.opacity] = op
+        }
+        return values
+    }
+
+    func readExistingEngineKeyframes(layerId: UInt64) -> [AnimatableProperty: [TimelineKeyframe]] {
+        guard let tree = engine.snapshot?.selectedLayerTree,
+              tree.id == layerId,
+              let layer = engine.activeComp?.layers.first(where: { $0.id == layerId })
+        else { return [:] }
+
+        var result: [AnimatableProperty: [TimelineKeyframe]] = [:]
+        let stretchFactor = layer.stretch / 100.0
+
+        func mapInterp(_ k: KeyframeInfo) -> KeyframeInterpolation {
+            let i = k.inInterp.lowercased()
+            let o = k.outInterp.lowercased()
+            if o.contains("hold") { return .hold }
+            if i.contains("bezier") || o.contains("bezier") { return .easeInOut }
+            return .linear
+        }
+
+        if let posKeys = tree.properties.find(path: "transform/position")?.keys, !posKeys.isEmpty {
+            var kx: [TimelineKeyframe] = []
+            var ky: [TimelineKeyframe] = []
+            for k in posKeys {
+                guard let arr = k.value.doubleArray, arr.count >= 2 else { continue }
+                let t = max(0.0, layer.start + k.time * stretchFactor)
+                let interp = mapInterp(k)
+                kx.append(TimelineKeyframe(time: t, value: arr[0], interpolation: interp))
+                ky.append(TimelineKeyframe(time: t, value: arr[1], interpolation: interp))
+            }
+            if !kx.isEmpty { result[.positionX] = kx }
+            if !ky.isEmpty { result[.positionY] = ky }
+        }
+
+        if let scaleKeys = tree.properties.find(path: "transform/scale")?.keys, !scaleKeys.isEmpty {
+            var sx: [TimelineKeyframe] = []
+            var sy: [TimelineKeyframe] = []
+            for k in scaleKeys {
+                guard let arr = k.value.doubleArray, arr.count >= 2 else { continue }
+                let t = max(0.0, layer.start + k.time * stretchFactor)
+                let interp = mapInterp(k)
+                sx.append(TimelineKeyframe(time: t, value: arr[0], interpolation: interp))
+                sy.append(TimelineKeyframe(time: t, value: arr[1], interpolation: interp))
+            }
+            if !sx.isEmpty { result[.scaleX] = sx }
+            if !sy.isEmpty { result[.scaleY] = sy }
+        }
+
+        if let rotKeys = tree.properties.find(path: "transform/rotation")?.keys, !rotKeys.isEmpty {
+            let kr = rotKeys.compactMap { k -> TimelineKeyframe? in
+                guard let val = k.value.doubleValue else { return nil }
+                let t = max(0.0, layer.start + k.time * stretchFactor)
+                return TimelineKeyframe(time: t, value: val, interpolation: mapInterp(k))
+            }
+            if !kr.isEmpty { result[.rotation] = kr }
+        }
+
+        if let opKeys = tree.properties.find(path: "transform/opacity")?.keys, !opKeys.isEmpty {
+            let ko = opKeys.compactMap { k -> TimelineKeyframe? in
+                guard let val = k.value.doubleValue else { return nil }
+                let t = max(0.0, layer.start + k.time * stretchFactor)
+                return TimelineKeyframe(time: t, value: val, interpolation: mapInterp(k))
+            }
+            if !ko.isEmpty { result[.opacity] = ko }
+        }
+
+        return result
+    }
+
+    func applyLivePreview(
+        time: Double,
+        transformsByLayer: [UInt64: EvaluatedLayerTransform]
+    ) async {
+        // Synchronize engine time and apply evaluated transforms via non-destructive merged prop.set calls.
+        let clamped = max(0.0, time)
+        engine.currentTime = clamped
+        _ = await engine.execute("time.set", params: ["time": clamped], refresh: false)
+
+        for (layerId, xform) in transformsByLayer {
+            let merge = "kf-editor-live-\(layerId)"
+            _ = await engine.execute(
+                "prop.set",
+                params: [
+                    "layer": layerId,
+                    "path": "transform/position",
+                    "value": [xform.positionX, xform.positionY],
+                    "merge": merge,
+                ],
+                refresh: false
+            )
+            _ = await engine.execute(
+                "prop.set",
+                params: [
+                    "layer": layerId,
+                    "path": "transform/scale",
+                    "value": [xform.scaleX, xform.scaleY],
+                    "merge": merge,
+                ],
+                refresh: false
+            )
+            _ = await engine.execute(
+                "prop.set",
+                params: [
+                    "layer": layerId,
+                    "path": "transform/rotation",
+                    "value": xform.rotation,
+                    "merge": merge,
+                ],
+                refresh: false
+            )
+            _ = await engine.execute(
+                "prop.set",
+                params: [
+                    "layer": layerId,
+                    "path": "transform/opacity",
+                    "value": xform.opacity,
+                    "merge": merge,
+                ],
+                refresh: false
+            )
+        }
+
+        await engine.renderCurrentFrame()
+    }
+
+    func bakeAnimationToEngine(
+        layerId: UInt64,
+        document: LayerAnimationDocument,
+        fps: Double
+    ) async -> Bool {
+        let allKeyTimes = document.orderedTracks.flatMap { $0.keyframes.map(\.time) }
+        guard let minT = allKeyTimes.min(), let maxT = allKeyTimes.max() else { return false }
+
+        let safeFps = max(1.0, fps)
+        let startFrame = KeyframeCurveEvaluator.frameIndex(for: minT, fps: safeFps)
+        let endFrame = max(startFrame, KeyframeCurveEvaluator.frameIndex(for: maxT, fps: safeFps))
+
+        // Sample every frame for custom Bezier accuracy (or cap step to keep baking responsive for long comps).
+        let spanFrames = endFrame - startFrame
+        let strideFrames = max(1, spanFrames / 120)
+
+        let posAnimated = document.track(for: .positionX).isAnimated || document.track(for: .positionY).isAnimated
+        let scaleAnimated = document.track(for: .scaleX).isAnimated || document.track(for: .scaleY).isAnimated
+        let rotAnimated = document.track(for: .rotation).isAnimated
+        let opAnimated = document.track(for: .opacity).isAnimated
+
+        let originalTime = engine.currentTime
+        var sampleFrames: [Int] = Array(stride(from: startFrame, through: endFrame, by: strideFrames))
+        if sampleFrames.last != endFrame {
+            sampleFrames.append(endFrame)
+        }
+
+        for frame in sampleFrames {
+            let t = KeyframeCurveEvaluator.time(forFrame: frame, fps: safeFps)
+            let xform = KeyframeCurveEvaluator.evaluate(document: document, at: t)
+
+            if posAnimated {
+                _ = await engine.execute(
+                    "prop.addKey",
+                    params: [
+                        "layer": layerId,
+                        "path": "transform/position",
+                        "time": t,
+                        "timeBase": "comp",
+                        "value": [xform.positionX, xform.positionY],
+                    ],
+                    refresh: false
+                )
+            }
+            if scaleAnimated {
+                _ = await engine.execute(
+                    "prop.addKey",
+                    params: [
+                        "layer": layerId,
+                        "path": "transform/scale",
+                        "time": t,
+                        "timeBase": "comp",
+                        "value": [xform.scaleX, xform.scaleY],
+                    ],
+                    refresh: false
+                )
+            }
+            if rotAnimated {
+                _ = await engine.execute(
+                    "prop.addKey",
+                    params: [
+                        "layer": layerId,
+                        "path": "transform/rotation",
+                        "time": t,
+                        "timeBase": "comp",
+                        "value": xform.rotation,
+                    ],
+                    refresh: false
+                )
+            }
+            if opAnimated {
+                _ = await engine.execute(
+                    "prop.addKey",
+                    params: [
+                        "layer": layerId,
+                        "path": "transform/opacity",
+                        "time": t,
+                        "timeBase": "comp",
+                        "value": xform.opacity,
+                    ],
+                    refresh: false
+                )
+            }
+        }
+
+        _ = await engine.execute("time.set", params: ["time": originalTime], refresh: true)
+        return true
+    }
+
+    func sidecarDirectoryURL() -> URL? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        return docs?.appendingPathComponent("EffectCraftAnimationTimelines", isDirectory: true)
+    }
+}

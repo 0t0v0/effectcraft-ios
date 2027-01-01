@@ -35,6 +35,8 @@ struct StudioView: View {
     @State private var showExport = false
     @State private var showProjects = false
     @State private var showGraphEditor = false
+    @State private var showKeyframeWorkspace = false
+    @StateObject private var keyframeController = KeyframeTimelineController()
 
     var body: some View {
         GeometryReader { geo in
@@ -111,6 +113,13 @@ struct StudioView: View {
         }
         .sheet(isPresented: $showGraphEditor) {
             GraphEditorSheet().environmentObject(engine)
+        }
+        .fullScreenCover(isPresented: $showKeyframeWorkspace) {
+            KeyframeWorkspaceView(controller: keyframeController)
+                .environmentObject(engine)
+                .environment(\.layoutDirection, .rightToLeft)
+                .preferredColorScheme(.dark)
+                .statusBarHidden(true)
         }
     }
 
@@ -247,11 +256,31 @@ struct StudioView: View {
                     .foregroundStyle(AETheme.textPrimary)
 
                     Menu("تحريك") {
-                        Button { showGraphEditor = true } label: { Label("محرر المنحنيات (Graph Editor)", systemImage: "chart.xyaxis.line") }
-                        Button { Task { await engine.applyEasyEase(which: "both") } } label: { Label("حركة ناعمة (Easy Ease F9)", systemImage: "diamond.fill") }
+                        Button { showKeyframeWorkspace = true } label: { Label("استوديو الكي فريم المتقدم (Animation)", systemImage: "diamond.fill") }
+                        Divider()
+                        Button { showGraphEditor = true } label: { Label("محرر المنحنيات السريع (Graph)", systemImage: "chart.xyaxis.line") }
+                        Button { Task { await engine.applyEasyEase(which: "both") } } label: { Label("حركة ناعمة (Easy Ease F9)", systemImage: "diamond") }
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AETheme.textPrimary)
+
+                    // Dedicated Animation / Keyframes Workspace Launcher
+                    Button {
+                        showKeyframeWorkspace = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "diamond.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(AETheme.keyYellow)
+                            Text("الكي فريم")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(AETheme.keyYellow.opacity(0.20), in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(AETheme.keyYellow.opacity(0.6), lineWidth: 0.8))
+                    }
 
                     Divider().frame(height: 16).overlay(AETheme.hairline)
 
